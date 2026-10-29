@@ -1,6 +1,6 @@
-﻿using Brutal.GlfwApi;
+﻿//using Brutal.GlfwApi;
 using Brutal.Numerics;
-using Brutal.Strings;
+//using Brutal.Strings;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
@@ -10,6 +10,7 @@ using HelloTriangle;
 using Brutal.Logging;
 using Microsoft.Extensions.Logging;
 using static Brutal.Logging.DefaultCategory;
+using Brutal.SdlApi;
 
 
 
@@ -28,30 +29,40 @@ internal static class Program
             builder.AddConsole();
         });
 
-        if (!Glfw.Init())
-        {
-            var errorCode = Glfw.GetError(out var errorMessage);
-            throw new InvalidOperationException($"Failed to initialise GLFW: {errorCode}, {errorMessage}");
-        }
+        // if (!Glfw.Init())
+        // {
+        //     var errorCode = Glfw.GetError(out var errorMessage);
+        //     throw new InvalidOperationException($"Failed to initialise GLFW: {errorCode}, {errorMessage}");
+        // }
 
-        _ = Vulkan.GetInstanceProcAddr;
+        // _ = Vulkan.GetInstanceProcAddr;
 
+        // try
+        // {
+        //     Run();
+        // }
+        // finally
+        // {
+        //     Glfw.Terminate();
+        // }
+
+        Sdl.Init.Initialize(SdlInitFlags.Video);
         try
         {
             Run();
         }
         finally
         {
-            Glfw.Terminate();
+            Sdl.Init.Quit();
         }
 
         static unsafe void Run()
         {
-            var window = VulkanSetup.GlfwWindow("Hello Triangle", Width, Height);
-
+            //using var window = VulkanSetup.GlfwWindow("Hello Triangle", Width, Height);
+            var window = Sdl.Video.CreateWindow("Hello Sdl", 640, 480, SdlWindowFlags.Resizable);
             var instance = VulkanSetup.CreateInstance();
 
-            var surface = VulkanSetup.CreateSurfaceForGlfwWindow(instance, window);
+            var surface = VulkanSetup.CreateSurfaceForSdlWindow(instance, window);
 
             // var vulkanSetup = new VulkanSetup();
 
@@ -101,9 +112,10 @@ internal static class Program
             var extent = capabilities.CurrentExtent;
             if (extent.Width == -1 && extent.Height == -1)
             {
+                window.GetSizeInPixels(out int x, out int y);
                 extent = new VkExtent2D(
-                    Math.Clamp(window.FramebufferSize.X, capabilities.MinImageExtent.Width, capabilities.MaxImageExtent.Width),
-                    Math.Clamp(window.FramebufferSize.Y, capabilities.MinImageExtent.Height, capabilities.MaxImageExtent.Height)
+                    Math.Clamp(x, capabilities.MinImageExtent.Width, capabilities.MaxImageExtent.Width),
+                    Math.Clamp(y, capabilities.MinImageExtent.Height, capabilities.MaxImageExtent.Height)
                 );
             }
 
@@ -120,7 +132,7 @@ internal static class Program
                VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
                VkCompositeAlphaFlagsKHR.InheritBitKHR,
             ];
-            
+
             var compositeAlpha = alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
 
             Span<VkSurfaceFormatKHR> surfaceFormats =
@@ -312,10 +324,18 @@ internal static class Program
                 );
             }
 
-            while (!window.ShouldClose)
+            //while (!window.ShouldClose)
+            var running = true;
+            while (running)
             {
-                Glfw.PollEvents();
-
+                while (Sdl.Events.PollEvent(out var ev))
+                {
+                    //Glfw.PollEvents();
+                    if (ev.type is SdlEventType.Quit or SdlEventType.WindowCloseRequested)
+                        running = false;
+                    else if (ev.type == SdlEventType.KeyDown && ev.key.scancode == SdlScancode.Escape)
+                        running = false;
+                }
                 device.WaitForFence(frameFence, -1);
                 device.ResetFences([frameFence]);
 
@@ -392,6 +412,7 @@ internal static class Program
                     }
                 );
             }
+        
             device.WaitIdle();
 
             allocator.DestroyBuffer(vertexBuffer, vertexAllocation);

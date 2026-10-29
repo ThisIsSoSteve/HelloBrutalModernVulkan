@@ -14,12 +14,15 @@ code .
 dotnet add package Ahwoo.Brutal.Vulkan
 dotnet add package Ahwoo.Brutal.Vulkan.Abstractions
 dotnet add package Ahwoo.Brutal.Vulkan.Vma
-dotnet add package Ahwoo.Brutal.Glfw
 dotnet add package Ahwoo.Brutal.ShaderC
 dotnet add package Ahwoo.Brutal.Core
 dotnet add package Ahwoo.Brutal.Memory
 dotnet add package Ahwoo.Brutal.Numerics
 dotnet add package Ahwoo.Brutal.Strings
+
+dotnet add package Ahwoo.Brutal.Glfw
+dotnet add package Ahwoo.Brutal.Sdl
+
 ```
 
 ## Run

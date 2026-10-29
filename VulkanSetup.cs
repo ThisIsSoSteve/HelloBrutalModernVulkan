@@ -1,5 +1,6 @@
 using Brutal.GlfwApi;
 using Brutal.Numerics;
+using Brutal.SdlApi;
 using Brutal.Strings;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -38,18 +39,24 @@ public static class VulkanSetup
         return window;
     }
 
-    public static unsafe Instance CreateInstance()
+    public static Instance CreateInstance()
     {
         var instanceExtensions = new HashSet<string>();
         VulkanHelpers.AddPlatformRequiredExtensions(instanceExtensions);
-        var glfwExtensions = Glfw.GetRequiredInstanceExtensions(out var glfwExtensionCount);
+        //var glfwExtensions = Glfw.GetRequiredInstanceExtensions(out var glfwExtensionCount);
+        var extensions = Sdl.Vulkan.GetInstanceExtensions();
 
-        for (int i = 0; i < glfwExtensionCount; i++)
+        foreach (var extension in extensions)
         {
-            var extension = Utf8.GetString(glfwExtensions[i]);
             instanceExtensions.Add(extension);
             Log.Info($"Extension {extension}");
         }
+        // for (int i = 0; i < glfwExtensionCount; i++)
+        // {
+        //     var extension = Utf8.GetString(glfwExtensions[i]);
+        //     instanceExtensions.Add(extension);
+        //     Log.Info($"Extension {extension}");
+        // }
 
         return Vulkan.CreateInstance(
             new Instance.CreateInfo
@@ -68,6 +75,11 @@ public static class VulkanSetup
             throw new InvalidOperationException("Failed to create a Vulkan surface for the Glfw window");
 
         return new VkSurfaceKHR((nint)surfaceHandle);
+    }
+
+    public static VkSurfaceKHR CreateSurfaceForSdlWindow(Instance instance, SdlWindow window)
+    {
+        return new VkSurfaceKHR(Sdl.Vulkan.CreateSurface(window, instance.VkHandle));
     }
 
     public static FindPhysicalDeviceResult FindPhysicalDevice(Instance instance, VkSurfaceKHR surface)
