@@ -1,0 +1,31 @@
+# Hello Triangle
+https://github.com/ahwootech/BRUTAL/blob/samples/samples/Demo/DemoVulkan.cs
+https://github.com/ahwootech/BRUTAL
+
+## Create new project
+```
+dotnet new console -n HelloTriangle
+cd /HelloTriangle
+code .
+```
+
+## Add Brutal Packages
+```
+dotnet add package Ahwoo.Brutal.Vulkan
+dotnet add package Ahwoo.Brutal.Vulkan.Abstractions
+dotnet add package Ahwoo.Brutal.Vulkan.Vma
+dotnet add package Ahwoo.Brutal.Glfw
+dotnet add package Ahwoo.Brutal.ShaderC
+dotnet add package Ahwoo.Brutal.Core
+dotnet add package Ahwoo.Brutal.Memory
+dotnet add package Ahwoo.Brutal.Numerics
+dotnet add package Ahwoo.Brutal.Strings
+```
+
+## Run
+```
+dotnet run
+```
+
+## Tutorial  
+https://github.com/nickenchev/modern-vulkan
