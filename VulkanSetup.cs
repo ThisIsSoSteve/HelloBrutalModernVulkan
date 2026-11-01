@@ -1,6 +1,6 @@
 using Brutal.GlfwApi;
-using Brutal.Numerics;
 using Brutal.SdlApi;
+using Brutal.ShaderCApi;
 using Brutal.Strings;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
@@ -10,6 +10,8 @@ namespace HelloTriangle;
 
 public static class VulkanSetup
 {
+    private const string ShadersFolder = "shaders";
+    private const uint VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_4;
 
     public static GlfwWindow GlfwWindow(string title, uint width = 640, uint height = 480)
     {
@@ -61,7 +63,7 @@ public static class VulkanSetup
         return Vulkan.CreateInstance(
             new Instance.CreateInfo
             {
-                AppInfo = new VkApplicationInfo { ApiVersion = (int)VulkanHelpers.Api.VERSION_1_4 },
+                AppInfo = new VkApplicationInfo { ApiVersion = (int)VulkanApiVersion },
                 Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
                 EnabledExtensions = instanceExtensions,
                 EnabledLayers = []
@@ -132,6 +134,34 @@ public static class VulkanSetup
         );
 
         return device;
+    }
+
+
+    public unsafe static VkShaderModule CreateShaderModule(Device device, string filename, ShaderKind shaderKind)
+    {
+        var shaderPath = Path.Combine(ShadersFolder, filename);
+        var shader = File.ReadAllBytes(shaderPath);
+        Log.Info($"Compiling shader: {shaderPath}");
+
+
+        using var compiler = ShaderC.CreateCompiler();
+        using var compilerOptions = ShaderC.CreateCompilerOptions();
+
+        compilerOptions.SetTargetEnv(TargetEnv.Vulkan, VulkanApiVersion);
+        compilerOptions.SetTargetSpirv(SpirvVersion._1_6);
+        compilerOptions.SetOptimizationLevel(OptimizationLevel.Performance);
+        var result = compiler.Compile(shader, shaderKind, Utf8.GetBytes(shaderPath), "main"u8, compilerOptions);
+
+        if (result.GetCompilationStatus() != CompilationStatus.Success)
+        {
+            throw new InvalidOperationException($"Shader Compilation Error: {result.GetErrorMessage}");
+        }
+
+        return ShaderModuleExtensions.FromSpirv(
+            device,
+            new ReadOnlySpan<byte>(result.GetBytes(), (int)result.GetLength()),
+            null
+        );
     }
 
 

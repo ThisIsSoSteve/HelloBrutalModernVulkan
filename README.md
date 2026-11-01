@@ -1,5 +1,5 @@
 # Hello Triangle
-https://github.com/ahwootech/BRUTAL/blob/samples/samples/Demo/DemoVulkan.cs
+https://github.com/ahwootech/BRUTAL/blob/main/samples/Demo/DemoVulkan.cs
 https://github.com/ahwootech/BRUTAL
 
 ## Create new project
@@ -32,3 +32,4 @@ dotnet run
 
 ## Tutorial  
 https://github.com/nickenchev/modern-vulkan
+

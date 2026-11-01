@@ -12,9 +12,6 @@ using Microsoft.Extensions.Logging;
 using static Brutal.Logging.DefaultCategory;
 using Brutal.SdlApi;
 
-
-
-
 internal static class Program
 {
 
@@ -29,23 +26,6 @@ internal static class Program
             builder.AddConsole();
         });
 
-        // if (!Glfw.Init())
-        // {
-        //     var errorCode = Glfw.GetError(out var errorMessage);
-        //     throw new InvalidOperationException($"Failed to initialise GLFW: {errorCode}, {errorMessage}");
-        // }
-
-        // _ = Vulkan.GetInstanceProcAddr;
-
-        // try
-        // {
-        //     Run();
-        // }
-        // finally
-        // {
-        //     Glfw.Terminate();
-        // }
-
         Sdl.Init.Initialize(SdlInitFlags.Video);
         try
         {
@@ -59,8 +39,8 @@ internal static class Program
         static unsafe void Run()
         {
             //using var window = VulkanSetup.GlfwWindow("Hello Triangle", Width, Height);
-            var window = Sdl.Video.CreateWindow("Hello Sdl", 640, 480, SdlWindowFlags.Resizable);
-            var instance = VulkanSetup.CreateInstance();
+            using var window = Sdl.Video.CreateWindow("Hello Sdl", 640, 480, SdlWindowFlags.Resizable);
+            using var instance = VulkanSetup.CreateInstance();
 
             var surface = VulkanSetup.CreateSurfaceForSdlWindow(instance, window);
 
@@ -70,7 +50,7 @@ internal static class Program
 
             Log.Info($"Physicsal Device {physicalDevice.GetDeviceName()}");
 
-            var device = VulkanSetup.CreateDevice(physicalDevice, queueFamily);
+            using var device = VulkanSetup.CreateDevice(physicalDevice, queueFamily);
 
             var queue = device.GetQueue(queueFamily, 0);
 
@@ -180,63 +160,16 @@ internal static class Program
                     },
                     null
                 );
-
-            // Shaders: positions and colours come from the vertex buffer.
-            using var compiler = ShaderC.CreateCompiler();
-            using var options = ShaderC.CreateCompilerOptions();
-
-            VkShaderModule CompileShader(ReadOnlySpan<byte> glsl, ShaderKind kind)
-            {
-                using var spirv = compiler.Compile(glsl, kind, "shader"u8, "main"u8, options);
-                return ShaderModuleExtensions.FromSpirv(
-                    device,
-                    new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
-                    null
-                );
-            }
-
-            // ShaderStages owns the modules and destroys them on Dispose.
-            using var shaderStages = new ShaderStages(
-                device,
-                [
-                    Presets.ShaderStage.Vertex(
-                CompileShader(
-                    """
-            #version 450
-
-            layout(location = 0) in vec2 position;
-            layout(location = 1) in vec3 inColor;
-            layout(location = 0) out vec3 color;
-
-            void main()
-            {
-                gl_Position = vec4(position, 0.0, 1.0);
-                color = inColor;
-            }
-            """u8,
-                    ShaderKind.VertexShader
-                )
-            ),
-            Presets.ShaderStage.Fragment(
-                CompileShader(
-                    """
-            #version 450
-
-            layout(location = 0) in vec3 color;
-            layout(location = 0) out vec4 outColor;
-
-            void main()
-            {
-                outColor = vec4(color, 1.0);
-            }
-            """u8,
-                    ShaderKind.FragmentShader
-                )
-            ),
-                ],
-                null
-            );
-
+            var vertShader = VulkanSetup.CreateShaderModule(device, "shader.vert", ShaderKind.VertexShader );
+            var fragShader = VulkanSetup.CreateShaderModule(device, "shader.frag", ShaderKind.FragmentShader );
+            
+            using var shaderStages = new ShaderStages(device,
+            [
+                Presets.ShaderStage.Vertex(vertShader),
+                Presets.ShaderStage.Fragment(fragShader)
+            ],
+            null);
+            
             // Pipeline: Presets cover the common fixed-function state.
             // VertexInput builds the binding and attributes from the Vertex struct's fields.
             var vertexInput = new VertexInput(1, 2).AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
@@ -427,11 +360,7 @@ internal static class Program
             foreach (var imageView in imageViews)
                 device.DestroyImageView(imageView, null);
             device.DestroySwapchainKHR(swapchain, null);
-            device.Dispose();
             instance.DestroySurfaceKHR(surface, null);
-            //instance.Dispose();
-
-
         }
     }
 }
