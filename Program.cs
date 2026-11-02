@@ -26,6 +26,8 @@ internal static class Program
             builder.AddConsole();
         });
 
+
+
         Sdl.Init.Initialize(SdlInitFlags.Video);
         try
         {
@@ -39,7 +41,7 @@ internal static class Program
         static unsafe void Run()
         {
             //using var window = VulkanSetup.GlfwWindow("Hello Triangle", Width, Height);
-            using var window = Sdl.Video.CreateWindow("Hello Sdl", 640, 480, SdlWindowFlags.Resizable);
+            using var window = Sdl.Video.CreateWindow("Hello Triangle", (int)Width, (int)Height, SdlWindowFlags.Resizable);
             using var instance = VulkanSetup.CreateInstance();
 
             var surface = VulkanSetup.CreateSurfaceForSdlWindow(instance, window);
@@ -48,7 +50,7 @@ internal static class Program
 
             var (physicalDevice, queueFamily) = VulkanSetup.FindPhysicalDevice(instance, surface);
 
-            Log.Info($"Physicsal Device {physicalDevice.GetDeviceName()}");
+            Log.Info($"Physical Device: {physicalDevice.GetDeviceName()}");
 
             using var device = VulkanSetup.CreateDevice(physicalDevice, queueFamily);
 
@@ -57,18 +59,19 @@ internal static class Program
             var allocator = device.CreateVmaAllocator(
                 new VmaAllocatorCreateInfo
                 {
+                    Flags = VmaAllocatorCreateFlags.BufferDeviceAddressBit,
                     Instance = instance,
                     PhysicalDevice = physicalDevice,
                     Device = device,
-                    VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_4
+                    VulkanApiVersion = VulkanSetup.VulkanApiVersion//(uint)VulkanHelpers.Api.VERSION_1_4
                 }
             );
 
             ReadOnlySpan<Vertex> vertices = [
-              new(new float2(0.0f, -0.5f), new float3(1.0f, 0.0f, 0.0f)),
-      new(new float2(0.5f, 0.5f), new float3(0.0f, 1.0f, 0.0f)),
-      new(new float2(-0.5f, 0.5f), new float3(0.0f, 0.0f, 1.0f)),
-    ];
+                new(new float2(0.0f, -0.5f), new float3(1.0f, 0.0f, 0.0f)),
+                new(new float2(0.5f, 0.5f), new float3(0.0f, 1.0f, 0.0f)),
+                new(new float2(-0.5f, 0.5f), new float3(0.0f, 0.0f, 1.0f)),
+            ];
 
             var verticesSize = ByteSize.Of(vertices);
 
@@ -87,57 +90,7 @@ internal static class Program
             vertices.CopyTo(new Span<Vertex>((void*)vertexAllocationInfo.PMappedData, vertices.Length));
             allocator.FlushAllocation(vertexAllocation, ByteSize.Zero, verticesSize);
 
-            var capabilities = physicalDevice.GetSurfaceCapabilitiesKHR(surface);
-
-            var extent = capabilities.CurrentExtent;
-            if (extent.Width == -1 && extent.Height == -1)
-            {
-                window.GetSizeInPixels(out int x, out int y);
-                extent = new VkExtent2D(
-                    Math.Clamp(x, capabilities.MinImageExtent.Width, capabilities.MaxImageExtent.Width),
-                    Math.Clamp(y, capabilities.MinImageExtent.Height, capabilities.MaxImageExtent.Height)
-                );
-            }
-
-            var imageCount = Math.Max(capabilities.MinImageCount, 2);
-            if (capabilities.MaxImageCount > 0)
-            {
-                imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
-            }
-
-            VkCompositeAlphaFlagsKHR[] alphaModes =
-           [
-               VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
-               VkCompositeAlphaFlagsKHR.PreMultipliedBitKHR,
-               VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
-               VkCompositeAlphaFlagsKHR.InheritBitKHR,
-            ];
-
-            var compositeAlpha = alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
-
-            Span<VkSurfaceFormatKHR> surfaceFormats =
-                stackalloc VkSurfaceFormatKHR[physicalDevice.GetSurfaceFormatsKHR_Count(surface)];
-            physicalDevice.GetSurfaceFormatsKHR_Write(surface, surfaceFormats);
-            var format = surfaceFormats[0].Format;
-
-            var swapchain = device.CreateSwapchainKHR(
-                new VkSwapchainCreateInfoKHR
-                {
-                    Surface = surface,
-                    MinImageCount = imageCount,
-                    ImageFormat = format,
-                    ImageColorSpace = surfaceFormats[0].ColorSpace,
-                    ImageExtent = extent,
-                    ImageArrayLayers = 1,
-                    ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
-                    ImageSharingMode = VkSharingMode.Exclusive,
-                    PreTransform = capabilities.CurrentTransform,
-                    CompositeAlpha = compositeAlpha,
-                    PresentMode = VkPresentModeKHR.FifoKHR,
-                    Clipped = true,
-                },
-                null
-            );
+            var swapchain = VulkanSetup.CreateSwapchain(Width, Height, physicalDevice, device, surface);
 
             var images = new VkImage[device.GetSwapchainImagesKHR_Count(swapchain)];
             device.GetSwapchainImagesKHR_Write(swapchain, images);
@@ -155,31 +108,31 @@ internal static class Program
                     {
                         Image = images[i],
                         ViewType = VkImageViewType._2D,
-                        Format = format,
+                        Format = VulkanSetup.SwapchainFormat,
                         SubresourceRange = colorRange,
                     },
                     null
                 );
-            var vertShader = VulkanSetup.CreateShaderModule(device, "shader.vert", ShaderKind.VertexShader );
-            var fragShader = VulkanSetup.CreateShaderModule(device, "shader.frag", ShaderKind.FragmentShader );
-            
+            var vertShader = VulkanSetup.CreateShaderModule(device, "shader.vert", ShaderKind.VertexShader);
+            var fragShader = VulkanSetup.CreateShaderModule(device, "shader.frag", ShaderKind.FragmentShader);
+
             using var shaderStages = new ShaderStages(device,
             [
                 Presets.ShaderStage.Vertex(vertShader),
                 Presets.ShaderStage.Fragment(fragShader)
             ],
             null);
-            
+
             // Pipeline: Presets cover the common fixed-function state.
             // VertexInput builds the binding and attributes from the Vertex struct's fields.
             var vertexInput = new VertexInput(1, 2).AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
             var viewport = new VkViewport
             {
-                Width = extent.Width,
-                Height = extent.Height,
+                Width = Width,//extent.Width,
+                Height = Height,//extent.Height,
                 MaxDepth = 1,
             };
-            var scissor = new VkRect2D(extent);
+            var scissor = new VkRect2D(new VkExtent2D((int)Width, (int)Height));
             var viewportState = new VkPipelineViewportStateCreateInfo
             {
                 ViewportCount = 1,
@@ -187,6 +140,7 @@ internal static class Program
                 ScissorCount = 1,
                 Scissors = &scissor,
             };
+            var format = VulkanSetup.SwapchainFormat;
             var rendering = new VkPipelineRenderingCreateInfo { ColorAttachmentCount = 1, ColorAttachmentFormats = &format };
 
             var pipelineLayout = device.CreatePipelineLayout([], [], null);
@@ -302,7 +256,7 @@ internal static class Program
                 commandBuffer.BeginRendering(
                     new VkRenderingInfo
                     {
-                        RenderArea = new VkRect2D(extent),
+                        RenderArea = new VkRect2D(new VkExtent2D((int)Width, (int)Height)),
                         LayerCount = 1,
                         ColorAttachmentCount = 1,
                         ColorAttachments = &colorAttachment,
@@ -345,7 +299,7 @@ internal static class Program
                     }
                 );
             }
-        
+
             device.WaitIdle();
 
             allocator.DestroyBuffer(vertexBuffer, vertexAllocation);
