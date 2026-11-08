@@ -46,26 +46,16 @@ internal static class Program
 
             var surface = VulkanSetup.CreateSurfaceForSdlWindow(instance, window);
 
-            // var vulkanSetup = new VulkanSetup();
-
-            var (physicalDevice, queueFamily) = VulkanSetup.FindPhysicalDevice(instance, surface);
-
+            var physicalDevice = VulkanSetup.FindPhysicalDevice(instance, surface);
             Log.Info($"Physical Device: {physicalDevice.GetDeviceName()}");
+
+            var queueFamily = VulkanSetup.FindGraphicsQueue(physicalDevice, surface);
 
             using var device = VulkanSetup.CreateDevice(physicalDevice, queueFamily);
 
             var queue = device.GetQueue(queueFamily, 0);
 
-            var allocator = device.CreateVmaAllocator(
-                new VmaAllocatorCreateInfo
-                {
-                    Flags = VmaAllocatorCreateFlags.BufferDeviceAddressBit,
-                    Instance = instance,
-                    PhysicalDevice = physicalDevice,
-                    Device = device,
-                    VulkanApiVersion = VulkanSetup.VulkanApiVersion//(uint)VulkanHelpers.Api.VERSION_1_4
-                }
-            );
+            var allocator = VulkanSetup.CreateVmaAllocator(physicalDevice, device, instance);
 
             ReadOnlySpan<Vertex> vertices = [
                 new(new float2(0.0f, -0.5f), new float3(1.0f, 0.0f, 0.0f)),
@@ -91,76 +81,48 @@ internal static class Program
             allocator.FlushAllocation(vertexAllocation, ByteSize.Zero, verticesSize);
 
             var swapchain = VulkanSetup.CreateSwapchain(Width, Height, physicalDevice, device, surface);
-
-            var images = new VkImage[device.GetSwapchainImagesKHR_Count(swapchain)];
-            device.GetSwapchainImagesKHR_Write(swapchain, images);
-
-            var colorRange = new VkImageSubresourceRange
-            {
-                AspectMask = VkImageAspectFlags.ColorBit,
-                LevelCount = 1,
-                LayerCount = 1,
-            };
-            var imageViews = new VkImageView[images.Length];
-            for (var i = 0; i < images.Length; i++)
-                imageViews[i] = device.CreateImageView(
-                    new VkImageViewCreateInfo
-                    {
-                        Image = images[i],
-                        ViewType = VkImageViewType._2D,
-                        Format = VulkanSetup.SwapchainFormat,
-                        SubresourceRange = colorRange,
-                    },
-                    null
-                );
+            var imageViews = VulkanSetup.CreateSwapchainImages(
+                device,
+                swapchain,
+                out var images,
+                out var colorRange);
+            var semaphores = VulkanSetup.CreateSemaphores(imageViews.Length, device);
+            var (depthImage, depthImageAllocation) = VulkanSetup.CreateDepthImage(allocator,Width, Height);
+            
             var vertShader = VulkanSetup.CreateShaderModule(device, "shader.vert", ShaderKind.VertexShader);
             var fragShader = VulkanSetup.CreateShaderModule(device, "shader.frag", ShaderKind.FragmentShader);
 
-            using var shaderStages = new ShaderStages(device,
+             var shaderStages = new ShaderStages(device,
             [
                 Presets.ShaderStage.Vertex(vertShader),
                 Presets.ShaderStage.Fragment(fragShader)
             ],
             null);
 
-            // Pipeline: Presets cover the common fixed-function state.
-            // VertexInput builds the binding and attributes from the Vertex struct's fields.
-            var vertexInput = new VertexInput(1, 2).AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
-            var viewport = new VkViewport
-            {
-                Width = Width,//extent.Width,
-                Height = Height,//extent.Height,
-                MaxDepth = 1,
-            };
-            var scissor = new VkRect2D(new VkExtent2D((int)Width, (int)Height));
-            var viewportState = new VkPipelineViewportStateCreateInfo
-            {
-                ViewportCount = 1,
-                Viewports = &viewport,
-                ScissorCount = 1,
-                Scissors = &scissor,
-            };
-            var format = VulkanSetup.SwapchainFormat;
-            var rendering = new VkPipelineRenderingCreateInfo { ColorAttachmentCount = 1, ColorAttachmentFormats = &format };
-
             var pipelineLayout = device.CreatePipelineLayout([], [], null);
-            var pipeline = device.CreateGraphicsPipeline(
-                VkPipelineCache.NullHandle,
-                new VkGraphicsPipelineCreateInfo
-                {
-                    Next = &rendering,
-                    StageCount = shaderStages.Count,
-                    Stages = shaderStages,
-                    VertexInputState = vertexInput,
-                    InputAssemblyState = Presets.InputAssembly.TriangleList,
-                    ViewportState = &viewportState,
-                    RasterizationState = Presets.Rasterization.Fill.CullNone,
-                    MultisampleState = Presets.Multisample.None,
-                    ColorBlendState = Presets.BlendState.BlendNone,
-                    Layout = pipelineLayout,
-                },
-                null
-            );
+            // var pipeline = device.CreateGraphicsPipeline(
+            //     VkPipelineCache.NullHandle,
+            //     new VkGraphicsPipelineCreateInfo
+            //     {
+            //         Next = &rendering,
+            //         StageCount = shaderStages.Count,
+            //         Stages = shaderStages,
+            //         VertexInputState = vertexInput,
+            //         InputAssemblyState = Presets.InputAssembly.TriangleList,
+            //         ViewportState = &viewportState,
+            //         RasterizationState = Presets.Rasterization.Fill.CullNone,
+            //         MultisampleState = Presets.Multisample.None,
+            //         ColorBlendState = Presets.BlendState.BlendNone,
+            //         Layout = pipelineLayout,
+            //     },
+            //     null
+            // );
+
+            var pipeline = VulkanSetup.CreateGraphicsPipeline(
+                device, 
+                shaderStages,
+                pipelineLayout,
+                (int)Width, (int)Height);
 
             // Commands and synchronisation: one frame in flight.
             var commandPool = device.CreateCommandPool(
@@ -303,6 +265,7 @@ internal static class Program
             device.WaitIdle();
 
             allocator.DestroyBuffer(vertexBuffer, vertexAllocation);
+            allocator.DestroyImage(depthImage,depthImageAllocation);
             device.DestroyVmaAllocator(allocator);
             device.DestroyFence(frameFence, null);
             device.DestroySemaphore(imageAvailable, null);
@@ -315,6 +278,7 @@ internal static class Program
                 device.DestroyImageView(imageView, null);
             device.DestroySwapchainKHR(swapchain, null);
             instance.DestroySurfaceKHR(surface, null);
+            //device.DestroyImageView(imageViews);
         }
     }
 }

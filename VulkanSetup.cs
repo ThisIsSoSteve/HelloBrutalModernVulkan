@@ -4,6 +4,7 @@ using Brutal.ShaderCApi;
 using Brutal.Strings;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
 using static Brutal.Logging.DefaultCategory;
 
 namespace HelloTriangle;
@@ -12,6 +13,7 @@ public static class VulkanSetup
 {
     private const string ShadersFolder = "shaders";
     public const VkFormat SwapchainFormat = VkFormat.B8G8R8A8SRGB;
+    public const VkFormat DepthFormat = VkFormat.D32SFloat;
     public const uint VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_4;
 
     public static GlfwWindow GlfwWindow(string title, uint width = 640, uint height = 480)
@@ -85,7 +87,7 @@ public static class VulkanSetup
         return new VkSurfaceKHR(Sdl.Vulkan.CreateSurface(window, instance.VkHandle));
     }
 
-    public static FindPhysicalDeviceResult FindPhysicalDevice(Instance instance, VkSurfaceKHR surface)
+    public static PhysicalDevice FindPhysicalDevice(Instance instance, VkSurfaceKHR surface)
     {
         foreach (var candidate in instance.PhysicalDevices)
         {
@@ -114,19 +116,26 @@ public static class VulkanSetup
                 throw new InvalidOperationException($"Requested swapchain format is not supported by the surface: {SwapchainFormat}");
             }
 
-            //get queue todo separate out
-            var families = new VkQueueFamilyProperties2[candidate.GetQueueFamilyProperties2_Count()];
-            candidate.GetQueueFamilyProperties2_Write(families);
+            return candidate;
 
-            for (int i = 0; i < families.Length; i++)
+        }
+        throw new InvalidOperationException("Unable to find an appropriate physical device");
+    }
+
+    public static int FindGraphicsQueue(PhysicalDevice physicalDevice, VkSurfaceKHR surface)
+    {
+        var families = new VkQueueFamilyProperties2[physicalDevice.GetQueueFamilyProperties2_Count()];
+        physicalDevice.GetQueueFamilyProperties2_Write(families);
+        for (int i = 0; i < families.Length; i++)
+        {
+            if ((families[i].QueueFamilyProperties.QueueFlags & VkQueueFlags.GraphicsBit) != 0
+                && physicalDevice.GetSurfaceSupportKHR(i, surface))
             {
-                if ((families[i].QueueFamilyProperties.QueueFlags & VkQueueFlags.GraphicsBit) != 0 && candidate.GetSurfaceSupportKHR(i, surface))
-                {
-                    return new(candidate, i);
-                }
+                return i;
             }
         }
-        throw new InvalidOperationException("No Vulkan device has a queue family that can draw and present to the window");
+
+        throw new InvalidOperationException("Unable to find a compatible graphics queue");
     }
 
 
@@ -191,6 +200,21 @@ public static class VulkanSetup
             null
         );
     }
+    public static VmaAllocator CreateVmaAllocator(PhysicalDevice physicalDevice, Device device, Instance instance)
+    {
+        var allocator = device.CreateVmaAllocator(
+            new VmaAllocatorCreateInfo
+            {
+                Flags = VmaAllocatorCreateFlags.BufferDeviceAddressBit,
+                Instance = instance,
+                PhysicalDevice = physicalDevice,
+                Device = device,
+                VulkanApiVersion = VulkanApiVersion
+            }
+        );
+
+        return allocator;
+    }
 
     public static VkSwapchainKHR CreateSwapchain(uint width, uint height, PhysicalDevice physicalDevice, Device device, VkSurfaceKHR surface)
     {
@@ -217,15 +241,187 @@ public static class VulkanSetup
             },
             null
         );
-
         return swapchain;
     }
 
+    public static VkImageView[] CreateSwapchainImages(Device device,
+        VkSwapchainKHR swapchain,
+        out VkImage[] images,
+        out VkImageSubresourceRange colorRange)
+    {
+        images = new VkImage[device.GetSwapchainImagesKHR_Count(swapchain)];
+        device.GetSwapchainImagesKHR_Write(swapchain, images);
 
-    // public static VmaAllocator CreateVmaAllocator()
-    // {
+        var imageViews = new VkImageView[images.Length];
+        colorRange = new VkImageSubresourceRange
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            LevelCount = 1,
+            LayerCount = 1,
+        };
 
-    // }
+        for (var i = 0; i < images.Length; i++)
+        {
+
+            imageViews[i] = device.CreateImageView(
+                new VkImageViewCreateInfo
+                {
+                    Image = images[i],
+                    ViewType = VkImageViewType._2D,
+                    Format = SwapchainFormat,
+                    SubresourceRange = colorRange,
+                },
+                null
+            );
+        }
+
+        return imageViews;
+    }
+
+    public static VkSemaphore[] CreateSemaphores(int imageSize, Device device)
+    {
+        var semaphores = new VkSemaphore[imageSize];
+        for (int i = 0; i < imageSize; i++)
+        {
+            semaphores[i] = device.CreateSemaphore(
+                 new VkSemaphoreCreateInfo(),
+                 null);
+        }
+        return semaphores;
+    }
+
+    public static (VkImage depthImage, VmaAllocation depthImageAllocation) CreateDepthImage(VmaAllocator vmaAllocator, uint width, uint height)
+    {
+        var depthCreateInfo = new VkImageCreateInfo()
+        {
+
+            ImageType = VkImageType._2D,
+            Format = DepthFormat,
+            Extent = new VkExtent3D((int)width, (int)height, 1),
+            MipLevels = 1,
+            ArrayLayers = 1,
+            Samples = VkSampleCountFlags._1Bit,
+            Tiling = VkImageTiling.Optimal,
+            Usage = VkImageUsageFlags.DepthStencilAttachmentBit,
+            InitialLayout = VkImageLayout.Undefined
+        };
+
+        var allocationCreateInfo = new VmaAllocationCreateInfo()
+        {
+            Usage = VmaMemoryUsage.Auto
+        };
+
+        var result = vmaAllocator.CreateImage(
+            depthCreateInfo,
+            allocationCreateInfo,
+            out var depthImage,
+            out var depthImageAllocation,
+            out _
+        );
+
+        if (result != VkResult.Success)
+        {
+            throw new InvalidOperationException("Could not create depth image view");
+        }
+
+        return (depthImage, depthImageAllocation);
+    }
+
+    public unsafe static VkPipeline CreateGraphicsPipeline(
+        Device device,
+        ShaderStages shaderStages,
+        VkPipelineLayout pipelineLayout,
+        int width,
+        int height)
+    {
+        var format = SwapchainFormat;
+        var renderInfo = new VkPipelineRenderingCreateInfo { ColorAttachmentCount = 1, ColorAttachmentFormats = &format };
+
+        var vertInputInfo = new VertexInput(1, 2)
+        .AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
+
+        var viewport = new VkViewport
+        {
+            Width = width,
+            Height = height,
+            MaxDepth = 1,
+        };
+        var scissor = new VkRect2D(new VkExtent2D(width, height));
+        var viewportInfo = new VkPipelineViewportStateCreateInfo
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor,
+        };
+
+        var rasterInfo = new VkPipelineRasterizationStateCreateInfo
+        {
+            PolygonMode = VkPolygonMode.Fill,
+            CullMode = VkCullModeFlags.BackBit,
+            FrontFace = VkFrontFace.Clockwise,
+            LineWidth = 1.0f
+        };
+
+        var multisampleInfo = new VkPipelineMultisampleStateCreateInfo
+        {
+            RasterizationSamples = VkSampleCountFlags._1Bit
+        };
+
+        var depthStencilInfo = new VkPipelineDepthStencilStateCreateInfo
+        {
+            DepthTestEnable = true,
+            DepthWriteEnable = true,
+            DepthCompareOp = VkCompareOp.Less,
+            StencilTestEnable = false
+        };
+
+        var attachState = new VkPipelineColorBlendAttachmentState
+        {
+            BlendEnable = false,//disable for now
+            ColorWriteMask = VkColorComponentFlags.RBit | VkColorComponentFlags.GBit | VkColorComponentFlags.BBit | VkColorComponentFlags.ABit
+        };
+
+        var blendInfo = new VkPipelineColorBlendStateCreateInfo
+        {
+            AttachmentCount = 1,
+            Attachments = &attachState
+        };
+
+        //Span<VkDynamicState>  dynamicStates = [VkDynamicState.Viewport, VkDynamicState.Scissor];
+
+        var dynamicStates = VkDynamicState.Viewport | VkDynamicState.Scissor;
+
+        var dynamicStateInfo = new VkPipelineDynamicStateCreateInfo
+        {
+            DynamicStateCount = 1,//dynamicStates.Length,
+            DynamicStates = &dynamicStates,
+        };
+
+        var pipeline = device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                Next = &renderInfo,
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = vertInputInfo,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportInfo,
+                RasterizationState = &rasterInfo,
+                MultisampleState = &multisampleInfo,
+                DepthStencilState = &depthStencilInfo,
+                ColorBlendState = &blendInfo,
+                DynamicState = &dynamicStateInfo,
+                Layout = pipelineLayout,
+            },
+            null
+        );
+
+        return pipeline;
+    }
+
+
 }
 
-public record FindPhysicalDeviceResult(PhysicalDevice PhysicalDevice, int QueueFamilyIndex);
+//public record FindPhysicalDeviceResult(PhysicalDevice PhysicalDevice, int QueueFamilyIndex);
