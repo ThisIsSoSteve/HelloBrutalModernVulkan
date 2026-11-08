@@ -9,12 +9,20 @@ using static Brutal.Logging.DefaultCategory;
 
 namespace HelloTriangle;
 
+public struct FrameResources
+{
+    public VkCommandPool CommandPool { get; set; }
+    public VkCommandBuffer CommandBuffer { get; set; }
+    public VkSemaphore ImageAcquiredSemaphore { get; set; }
+}
 public static class VulkanSetup
 {
     private const string ShadersFolder = "shaders";
     public const VkFormat SwapchainFormat = VkFormat.B8G8R8A8SRGB;
     public const VkFormat DepthFormat = VkFormat.D32SFloat;
     public const uint VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_4;
+    public const nint MaxFramesInFlight = 2;
+    public static FrameResources[] FrameResources = new FrameResources[MaxFramesInFlight];
 
     public static GlfwWindow GlfwWindow(string title, uint width = 640, uint height = 480)
     {
@@ -359,7 +367,7 @@ public static class VulkanSetup
         {
             PolygonMode = VkPolygonMode.Fill,
             CullMode = VkCullModeFlags.BackBit,
-            FrontFace = VkFrontFace.Clockwise,
+            FrontFace = VkFrontFace.CounterClockwise,
             LineWidth = 1.0f
         };
 
@@ -419,6 +427,38 @@ public static class VulkanSetup
         );
 
         return pipeline;
+    }
+
+    public unsafe static VkSemaphore CreateSyncResources(Device device)
+    {
+        var semaphoreTypeInfo = new VkSemaphoreTypeCreateInfo
+        {
+            SemaphoreType = VkSemaphoreType.Timeline,
+            InitialValue = MaxFramesInFlight
+        };
+
+        var semaphoreCreateInfo = new VkSemaphoreCreateInfo
+        {
+            Next = &semaphoreTypeInfo
+        };
+
+        var timelineSemaphore = device.CreateSemaphore(
+            semaphoreCreateInfo,
+            null
+        );
+
+        // per-frame image-acquire semaphores
+        for (int i = 0; i < FrameResources.Length; i++)
+        {
+            // create the binary semaphores
+            var semaphore = new VkSemaphoreCreateInfo();
+            FrameResources[i].ImageAcquiredSemaphore = device.CreateSemaphore(
+                semaphore,
+                null
+            );
+        }
+
+        return timelineSemaphore;
     }
 
 

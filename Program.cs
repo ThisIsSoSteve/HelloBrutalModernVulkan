@@ -59,8 +59,8 @@ internal static class Program
 
             ReadOnlySpan<Vertex> vertices = [
                 new(new float2(0.0f, -0.5f), new float3(1.0f, 0.0f, 0.0f)),
-                new(new float2(0.5f, 0.5f), new float3(0.0f, 1.0f, 0.0f)),
-                new(new float2(-0.5f, 0.5f), new float3(0.0f, 0.0f, 1.0f)),
+                new(new float2(-0.5f, 0.5f), new float3(0.0f, 1.0f, 0.0f)),
+                new(new float2(0.5f, 0.5f), new float3(0.0f, 0.0f, 1.0f)),
             ];
 
             var verticesSize = ByteSize.Of(vertices);
@@ -100,29 +100,16 @@ internal static class Program
             null);
 
             var pipelineLayout = device.CreatePipelineLayout([], [], null);
-            // var pipeline = device.CreateGraphicsPipeline(
-            //     VkPipelineCache.NullHandle,
-            //     new VkGraphicsPipelineCreateInfo
-            //     {
-            //         Next = &rendering,
-            //         StageCount = shaderStages.Count,
-            //         Stages = shaderStages,
-            //         VertexInputState = vertexInput,
-            //         InputAssemblyState = Presets.InputAssembly.TriangleList,
-            //         ViewportState = &viewportState,
-            //         RasterizationState = Presets.Rasterization.Fill.CullNone,
-            //         MultisampleState = Presets.Multisample.None,
-            //         ColorBlendState = Presets.BlendState.BlendNone,
-            //         Layout = pipelineLayout,
-            //     },
-            //     null
-            // );
 
             var pipeline = VulkanSetup.CreateGraphicsPipeline(
                 device, 
                 shaderStages,
                 pipelineLayout,
                 (int)Width, (int)Height);
+
+            var timelineSemaphore = VulkanSetup.CreateSyncResources(
+                device
+            );
 
             // Commands and synchronisation: one frame in flight.
             var commandPool = device.CreateCommandPool(
