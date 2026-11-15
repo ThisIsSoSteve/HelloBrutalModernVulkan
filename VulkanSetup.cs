@@ -79,20 +79,14 @@ public static class VulkanSetup
         _application.Height = height;
 
         Sdl.Init.Initialize(SdlInitFlags.Video);
-        //try
-        //{
-            _application.Window = Sdl.Video.CreateWindow(
-                "Hello Triangle",
-                (int)_application.Width,
-                (int)_application.Height,
-                SdlWindowFlags.Vulkan | SdlWindowFlags.Resizable);
 
-            InitVulkan();
-        //}
-        // finally
-        // {
-        //     Sdl.Init.Quit();
-        // }
+        _application.Window = Sdl.Video.CreateWindow(
+            "Hello Triangle",
+            (int)_application.Width,
+            (int)_application.Height,
+            SdlWindowFlags.Vulkan | SdlWindowFlags.Resizable);
+
+        InitVulkan();
     }
 
     public static void Shutdown()
@@ -135,7 +129,7 @@ public static class VulkanSetup
     {
         while (_application.Running)
         {
-            
+
             while (Sdl.Events.PollEvent(out var ev))
             {
                 //_application.Minimized =  ev.type == SdlEventType.WindowMinimized;
@@ -175,9 +169,6 @@ public static class VulkanSetup
         CreateDevice();
         CreateVmaAllocator();
         CreateSwapchain(_application.Width, _application.Height);
-        //CreateSwapchainImages();
-        //CreateSemaphores();
-        //CreateDepthImage();
         CreateGraphicsPipeline();
         CreateSyncResources();
         CreateCommandBuffers();
@@ -247,10 +238,10 @@ public static class VulkanSetup
             // {
             //     throw new InvalidOperationException($"Requested swapchain format is not supported by the surface: {_application.SwapchainFormat}");
             // }
-            if(formatSupported)
+            if (formatSupported)
             {
                 _application.PhysicalDevice = candidate;
-                Log.Info($"Physical Device: {candidate.GetDeviceName()}");  
+                Log.Info($"Physical Device: {candidate.GetDeviceName()}");
                 return;
             }
 
@@ -285,7 +276,7 @@ public static class VulkanSetup
         var vulkan14Features = new VkPhysicalDeviceVulkan14Features { };
         var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true, Synchronization2 = true, Next = &vulkan14Features };
         var vulkan12Features = new VkPhysicalDeviceVulkan12Features { TimelineSemaphore = true, Next = &vulkan13Features };
-        //VkPhysicalDeviceFeatures
+        
         var deviceExtensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _application.PhysicalDevice);
@@ -407,7 +398,6 @@ public static class VulkanSetup
         _application.Device.GetSwapchainImagesKHR_Write(_application.Swapchain, _application.SwapchainImages);
         _application.SwapchainImageViews = new VkImageView[imageCount];
 
-        //var imageViews = new VkImageView[imageCount];
         var colorRange = new VkImageSubresourceRange
         {
             AspectMask = VkImageAspectFlags.ColorBit,
@@ -493,7 +483,7 @@ public static class VulkanSetup
             null
         );
     }
-    
+
     public unsafe static void CreateGraphicsPipeline()
     {
         if (_application.Device is null) return;
@@ -660,12 +650,12 @@ public static class VulkanSetup
     public unsafe static void Render()
     {
         //Log.Info($"SwapchainWidth: {_application.SwapchainWidth}, SwapchainHeight: {_application.SwapchainHeight}");
-        
-        if(_application.SwapchainWidth == 0 || _application.SwapchainHeight == 0)
+
+        if (_application.SwapchainWidth == 0 || _application.SwapchainHeight == 0)
             return;
 
         var device = _application.Device;
-        if(device is null) return;
+        if (device is null) return;
 
         if (_application.RequireSwapchainRecreate)
         {
@@ -759,7 +749,7 @@ public static class VulkanSetup
             }
         ];
 
-        
+
         var depthInfo = new VkDependencyInfo
         {
             ImageMemoryBarrierCount = layoutBarriers.Length,
@@ -948,7 +938,7 @@ public static class VulkanSetup
         // try
         // {
         var present = _application.Queue.PresentKHR(presentInfo);
-            
+
         if (present is VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR)
         {
             _application.RequireSwapchainRecreate = true;
