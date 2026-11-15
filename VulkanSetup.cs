@@ -1,6 +1,5 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Brutal;
+using Brutal.Pointers.Extensions;
 using Brutal.SdlApi;
 using Brutal.ShaderCApi;
 using Brutal.Strings;
@@ -150,15 +149,17 @@ public static class VulkanSetup
                     _application.Running = false;
                     break;
                 }
-                else if (ev.type == SdlEventType.WindowResized)
+                else if (ev.type == SdlEventType.WindowResized || ev.type == SdlEventType.WindowMinimized)
                 {
-                    _application.Width = (uint)ev.window.data1;
-                    _application.Height = (uint)ev.window.data2;
+                    //Log.Info("Run: SdlEventType.WindowResized");
+                    _application.SwapchainWidth = ev.window.data1 < 0 ? 0 : (uint)ev.window.data1;
+                    _application.SwapchainHeight = ev.window.data2 < 0 ? 0 : (uint)ev.window.data2;
                     _application.RequireSwapchainRecreate = true;
                     break;
                 }
+
+                //Log.Info($"Run: SdlEventType = {ev.type}");
             }
-            //if(_application.Minimized) continue;
 
             Render();
         }
@@ -364,7 +365,7 @@ public static class VulkanSetup
     }
     public static void CreateSwapchain(uint width, uint height)
     {
-        if (_application.PhysicalDevice is null || _application.Device is null) return;
+        if (_application.PhysicalDevice is null || _application.Device is null || _application.VmaAllocator is null) return;
 
         _application.SwapchainWidth = width;
         _application.SwapchainHeight = height;
@@ -443,7 +444,7 @@ public static class VulkanSetup
 
             ImageType = VkImageType._2D,
             Format = _application.DepthFormat,
-            Extent = new VkExtent3D((int)_application.Width, (int)_application.Height, 1),
+            Extent = new VkExtent3D((int)_application.SwapchainWidth, (int)_application.SwapchainHeight, 1),
             MipLevels = 1,
             ArrayLayers = 1,
             Samples = VkSampleCountFlags._1Bit,
@@ -492,112 +493,7 @@ public static class VulkanSetup
             null
         );
     }
-    // public static void CreateSwapchainImages()
-    // {
-    //     if (_application.Device is null) return;
-
-    //     var imageCount = _application.Device.GetSwapchainImagesKHR_Count(
-    //         _application.Swapchain
-    //     );
-
-    //     _application.SwapchainImages = new VkImage[imageCount];
-    //     _application.Device.GetSwapchainImagesKHR_Write(_application.Swapchain, _application.SwapchainImages);
-    //     _application.SwapchainImageViews = new VkImageView[imageCount];
-
-    //     //var imageViews = new VkImageView[imageCount];
-    //     var colorRange = new VkImageSubresourceRange
-    //     {
-    //         AspectMask = VkImageAspectFlags.ColorBit,
-    //         LevelCount = 1,
-    //         LayerCount = 1,
-    //     };
-
-    //     for (var i = 0; i < _application.SwapchainImages.Length; i++)
-    //     {
-    //         _application.SwapchainImageViews[i] = _application.Device.CreateImageView(
-    //             new VkImageViewCreateInfo
-    //             {
-    //                 Image = _application.SwapchainImages[i],
-    //                 ViewType = VkImageViewType._2D,
-    //                 Format = _application.SwapchainFormat,
-    //                 SubresourceRange = colorRange,
-    //             },
-    //             null
-    //         );
-    //     }
-    // }
-
-    // public static void CreateSemaphores()
-    // {
-    //     if (_application.Device is null || _application.SwapchainImages is null) return;
-
-    //     _application.RenderCompleteSemaphores = new VkSemaphore[_application.SwapchainImages.Length];
-    //     for (int i = 0; i < _application.SwapchainImages.Length; i++)
-    //     {
-    //         _application.RenderCompleteSemaphores[i] = _application.Device.CreateSemaphore(
-    //              new VkSemaphoreCreateInfo(),
-    //              null);
-    //     }
-    // }
-
-    // public static void CreateDepthImage()
-    // {
-    //     if (_application.VmaAllocator is null || _application.Device is null) return;
-
-    //     var depthCreateInfo = new VkImageCreateInfo()
-    //     {
-
-    //         ImageType = VkImageType._2D,
-    //         Format = _application.DepthFormat,
-    //         Extent = new VkExtent3D((int)_application.Width, (int)_application.Height, 1),
-    //         MipLevels = 1,
-    //         ArrayLayers = 1,
-    //         Samples = VkSampleCountFlags._1Bit,
-    //         Tiling = VkImageTiling.Optimal,
-    //         Usage = VkImageUsageFlags.DepthStencilAttachmentBit,
-    //         InitialLayout = VkImageLayout.Undefined
-    //     };
-
-    //     var allocationCreateInfo = new VmaAllocationCreateInfo()
-    //     {
-    //         Usage = VmaMemoryUsage.Auto
-    //     };
-
-    //     var result = _application.VmaAllocator.CreateImage(
-    //         depthCreateInfo,
-    //         allocationCreateInfo,
-    //         out var depthImage,
-    //         out var depthImageAllocation,
-    //         out _
-    //     );
-    //     _application.DepthImage = depthImage;
-    //     _application.DepthImageAllocation = depthImageAllocation;
-
-    //     if (result != VkResult.Success)
-    //     {
-    //         throw new InvalidOperationException("Could not create depth image view");
-    //     }
-
-    //     var subresourceRange = new VkImageSubresourceRange
-    //     {
-    //         AspectMask = VkImageAspectFlags.DepthBit,
-    //         LevelCount = 1,
-    //         LayerCount = 1
-    //     };
-
-    //     var depthImageCreateInfo = new VkImageViewCreateInfo
-    //     {
-    //         Image = _application.DepthImage,
-    //         ViewType = VkImageViewType._2D,
-    //         Format = _application.DepthFormat,
-    //         SubresourceRange = subresourceRange
-    //     };
-
-    //     _application.DepthImageView = _application.Device.CreateImageView(
-    //         depthImageCreateInfo,
-    //         null
-    //     );
-    // }
+    
     public unsafe static void CreateGraphicsPipeline()
     {
         if (_application.Device is null) return;
@@ -669,13 +565,12 @@ public static class VulkanSetup
             Attachments = &attachState
         };
 
-        VkDynamicState[] dynamicStates = [VkDynamicState.Viewport, VkDynamicState.Scissor];
+        Span<VkDynamicState> dynamicStates = [VkDynamicState.Viewport, VkDynamicState.Scissor];
 
         var dynamicStateInfo = new VkPipelineDynamicStateCreateInfo
         {
             DynamicStateCount = dynamicStates.Length,
-            DynamicStates = (VkDynamicState*)Unsafe.AsPointer(
-        ref MemoryMarshal.GetArrayDataReference(dynamicStates))
+            DynamicStates = dynamicStates.AsPointer()
         };
 
         var pipeline = _application.Device.CreateGraphicsPipeline(
@@ -764,11 +659,19 @@ public static class VulkanSetup
 
     public unsafe static void Render()
     {
+        //Log.Info($"SwapchainWidth: {_application.SwapchainWidth}, SwapchainHeight: {_application.SwapchainHeight}");
+        
+        if(_application.SwapchainWidth == 0 || _application.SwapchainHeight == 0)
+            return;
+
+        var device = _application.Device;
+        if(device is null) return;
+
         if (_application.RequireSwapchainRecreate)
         {
-            _application.Device?.WaitIdle();
+            device.WaitIdle();
             DestroySwapchain();
-            CreateSwapchain(_application.Width, _application.Height);
+            CreateSwapchain(_application.SwapchainWidth, _application.SwapchainHeight);
             _application.RequireSwapchainRecreate = false;
         }
 
@@ -784,18 +687,19 @@ public static class VulkanSetup
             Values = &waitValue
 
         };
-        _application.Device!.WaitSemaphores(waitInfo, nint.MaxValue);
+        device.WaitSemaphores(waitInfo, nint.MaxValue);
 
         var res = _application.FrameResources[frameResIndex];
-        _application.Device!.ResetCommandPool(res.CommandPool, VkCommandPoolResetFlags.None);
+        device.ResetCommandPool(res.CommandPool, VkCommandPoolResetFlags.None);
 
+        var swapchain = _application.Swapchain;
         var ImageAcquireSemaphore = _application.FrameResources[frameResIndex].ImageAcquiredSemaphore;
 
-        var acquireResult = _application.Device!.AcquireNextImageKHR(
-            _application.Swapchain,
-            nint.MaxValue,
+        var acquireResult = device.AcquireNextImageKHR(
+            swapchain,
+            -1,
             ImageAcquireSemaphore,
-            VkFence.NullHandle,
+            default,
             out var imageIndex);
 
         if (acquireResult == VkResult.ErrorOutOfDateKHR)
@@ -816,7 +720,7 @@ public static class VulkanSetup
         //new VkBeginCommandBuffer().Invoke(res.CommandBuffer,&cmdBeginInfo);
 
         // transition the color and depth images
-        VkImageMemoryBarrier2[] layoutBarriers = [
+        Span<VkImageMemoryBarrier2> layoutBarriers = [
             new VkImageMemoryBarrier2
             {
 
@@ -855,17 +759,14 @@ public static class VulkanSetup
             }
         ];
 
-
+        
         var depthInfo = new VkDependencyInfo
         {
             ImageMemoryBarrierCount = layoutBarriers.Length,
-            ImageMemoryBarriers = (VkImageMemoryBarrier2*)Unsafe.AsPointer(
-            ref MemoryMarshal.GetArrayDataReference(layoutBarriers))
+            ImageMemoryBarriers = layoutBarriers.AsPointer()
         };
 
         res.CommandBuffer.PipelineBarrier2(depthInfo);
-
-
 
         // setup the attachments (color and depth) and begin rendering (dynamic)
         var colorAttachInfo = new VkRenderingAttachmentInfo
@@ -991,14 +892,13 @@ public static class VulkanSetup
         res.CommandBuffer.End();
 
         // ensure swapchain image is actually vailable to start color output
-        //new VkQueueSubmit2().Invoke()
         var imageAcquireWaitInfo = new VkSemaphoreSubmitInfo
         {
             Semaphore = ImageAcquireSemaphore,
             StageMask = VkPipelineStageFlags2.ColorAttachmentOutputBit
         };
 
-        VkSemaphoreSubmitInfo[] semaphoreSignals = [
+        Span<VkSemaphoreSubmitInfo> semaphoreSignals = [
             new VkSemaphoreSubmitInfo{
                 Semaphore = _application.RenderCompleteSemaphores![imageIndex],
                 StageMask = VkPipelineStageFlags2.AllGraphicsBit
@@ -1022,8 +922,7 @@ public static class VulkanSetup
                 CommandBufferInfoCount = 1,
                 CommandBufferInfos = &cmdSubmitinfo,
                 SignalSemaphoreInfoCount = semaphoreSignals.Length,
-                SignalSemaphoreInfos = (VkSemaphoreSubmitInfo*)Unsafe.AsPointer(
-                    ref MemoryMarshal.GetArrayDataReference(semaphoreSignals))
+                SignalSemaphoreInfos = semaphoreSignals.AsPointer()
             }
         ];
 
@@ -1033,7 +932,8 @@ public static class VulkanSetup
         );
 
         var waitSemaphores = _application.RenderCompleteSemaphores[imageIndex];
-        var swapchain = _application.Swapchain;
+
+        //_application.Queue.PresentKHR
 
         var presentInfo = new VkPresentInfoKHR
         {
@@ -1044,10 +944,16 @@ public static class VulkanSetup
             ImageIndices = &imageIndex,
         };
 
+
         // try
         // {
-        _application.Queue.PresentKHR(presentInfo);
+        var present = _application.Queue.PresentKHR(presentInfo);
             
+        if (present is VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR)
+        {
+            _application.RequireSwapchainRecreate = true;
+            return;
+        }
         // }
         // catch (System.Exception ex)
         // {
@@ -1055,12 +961,10 @@ public static class VulkanSetup
         //     _application.RequireSwapchainRecreate = true;
         //     //throw;
         // }
-
-
-
     }
     public static void DestroySwapchain()
     {
+        Log.Info("DestroySwapchain Called");
         if (_application is null || _application.Device is null) return;
 
         if (_application.SwapchainImageViews is not null)
@@ -1070,7 +974,6 @@ public static class VulkanSetup
                 _application.Device.DestroyImageView(v, null);
             }
             _application.SwapchainImageViews = [];
-            //Array.Clear(_application.SwapchainImageViews);
         }
 
         if (_application.RenderCompleteSemaphores is not null)
@@ -1080,7 +983,6 @@ public static class VulkanSetup
                 _application.Device.DestroySemaphore(semaphore, null);
             }
             _application.RenderCompleteSemaphores = [];
-            //Array.Clear(_application.RenderCompleteSemaphores);
         }
 
         if (_application.Swapchain.IsNotNull())
