@@ -1,3 +1,5 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using Brutal;
 using Brutal.Pointers.Extensions;
 using Brutal.SdlApi;
@@ -10,12 +12,42 @@ using static Brutal.Logging.DefaultCategory;
 
 namespace HelloTriangle;
 
+public struct GPUImage
+{
+    public VkImage Image;
+    public VkImageView ImageView;
+    public VmaAllocation Allocation;
+}
+
+public struct GPUBuffer
+{
+    public VkBuffer Buffer;
+    public VkDeviceAddress DeviceAddress;
+    public VmaAllocation Allocation;
+}
+
 public struct FrameResources
 {
     public VkCommandPool CommandPool { get; set; }
     public CommandBuffer CommandBuffer { get; set; }
     public VkSemaphore ImageAcquiredSemaphore { get; set; }
 }
+
+public struct Material
+{
+    public Material()
+    {
+    }
+
+    public Vector4 BaseColour { get; set; } = new Vector4(1, 1, 1, 1);
+    public uint TextureIndex { get; set; }
+}
+
+public struct Texture
+{
+    public uint ImageId { get; set; }
+    public uint SamplerId { get; set; }
+};
 
 public class VulkanRenderProperties
 {
@@ -41,8 +73,9 @@ public class VulkanRenderProperties
     public VmaAllocator? VmaAllocator { get; set; }
 
     // queue related
-    public uint QueueFamilyIndex { get; set; } //= uint.MaxValue;
+    public uint QueueFamilyIndex { get; set; } = uint.MaxValue;
     public Queue? Queue { get; set; }
+    public VkCommandPool CommandPool { get; set; }
 
     // swapchain related
     public VkSwapchainKHR Swapchain { get; set; }
@@ -68,7 +101,30 @@ public class VulkanRenderProperties
     // frame and synchronization resources
     public VkSemaphore TimelineSemaphore { get; set; }
     public FrameResources[] FrameResources { get; } = new FrameResources[_maxFramesInFlight];
-    //public bool Minimized = false;
+
+
+    //CPU Resources
+    public Mesh[] Meshes { get; set; } = [];
+    public Vertex[] Vertices { get; set; } = [];
+    public uint[] Indices { get; set; } = [];
+    public int VertOffset { get; set; }
+    public int IndexOffset { get; set; }
+
+    //queue related
+    //public int GfxQueueFamIdx { get; set; } = int.MaxValue;
+    //public VkQueue GfxQueue { get; set; }
+
+    //GPU Resources
+    public uint WhitePixelImageId { get; set; }
+    public uint VertexBufferId { get; set; }
+    public uint IndexBufferId { get; set; }
+    public uint MaterialBufferId { get; set; }
+
+    public List<GPUImage> Images { get; set; } = [];
+    public VkSampler[] Samplers { get; set; } = [];
+    public Texture[] Textures { get; set; } = [];
+    public GPUBuffer[] Buffers { get; set; } = [];
+    public Material[] Materials { get; set; } = [];
 }
 public static class VulkanSetup
 {
@@ -89,6 +145,346 @@ public static class VulkanSetup
         InitVulkan();
     }
 
+    public static void LoadData()
+    {
+        const int vertexBufferBytes = 64 * 1024 * 1024; //64MB vertex budget        
+        const int indexBufferBytes = 32 * 1024 * 1024; //32MB vertex budget
+        var totalVerts = vertexBufferBytes / Unsafe.SizeOf<Vertex>();
+        var totalIndices = indexBufferBytes / sizeof(uint);
+        _application.Vertices = new Vertex[totalVerts];
+        _application.Indices = new uint[totalIndices];
+
+        // fallback 1x1 white texture base color texture (0-index in tex array)
+        var whitePixel = new Image
+        {
+            Width = 1,
+            Height = 1,
+            Channels = 4,
+            Data = BitConverter.GetBytes(0xFFFFFFFF)//RGBA
+        };
+
+        var whiteImgCmdBuff = StartTransientCommandBuffer();
+        var (whiteImageId, whiteStagingBuffer) = CreateImage(
+            whiteImgCmdBuff,
+            whitePixel.Data,
+            (uint)whitePixel.Width,
+            (uint)whitePixel.Height,
+            4);
+
+        _application.WhitePixelImageId = whiteImageId;
+
+    }
+
+    public unsafe static (uint, GPUBuffer) CreateImage(
+        CommandBuffer commandBuffer,
+        byte[] imageData,
+        uint width,
+        uint height,
+        int channels)
+    {
+
+        if (_application.VmaAllocator is null || _application.Device is null)
+        {
+            Log.Error("Device or Vma Allocator is null");
+            return (0, new GPUBuffer());
+        }
+
+        var imageFormat = VkFormat.R8G8B8A8SRGB;
+        var imageInfo = new VkImageCreateInfo()
+        {
+
+            ImageType = VkImageType._2D,
+            Format = imageFormat,
+            Extent = new VkExtent3D { Width = (int)width, Height = (int)height, Depth = 1 },
+            MipLevels = 1,
+            ArrayLayers = 1,
+            Samples = VkSampleCountFlags._1Bit,
+            Tiling = VkImageTiling.Optimal,
+            Usage = VkImageUsageFlags.TransferDstBit | VkImageUsageFlags.SampledBit,
+            InitialLayout = VkImageLayout.Undefined
+        };
+
+        var allocationCreateInfo = new VmaAllocationCreateInfo()
+        {
+            Usage = VmaMemoryUsage.Auto
+        };
+
+        GPUImage gpuImage = new();
+
+        var result = _application.VmaAllocator?.CreateImage(
+            imageInfo,
+            allocationCreateInfo,
+            out gpuImage.Image,
+            out gpuImage.Allocation,
+            out _
+        );
+
+        if (result != VkResult.Success)
+        {
+            Log.Error("Error creating image");
+            return (0, new GPUBuffer());
+        }
+
+        var colorRange = new VkImageSubresourceRange
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            LevelCount = 1,
+            LayerCount = 1,
+        };
+
+
+        gpuImage.ImageView = _application.Device.CreateImageView(
+            new VkImageViewCreateInfo
+            {
+                Image = gpuImage.Image,
+                ViewType = VkImageViewType._2D,
+                Format = imageFormat,
+                SubresourceRange = colorRange,
+            },
+            null
+        );
+
+        var transferBarrier = new VkImageMemoryBarrier2
+        {
+            SrcStageMask = VkPipelineStageFlags2.None,
+            SrcAccessMask = VkAccessFlags2.None,
+            DstStageMask = VkPipelineStageFlags2.CopyBit,
+            DstAccessMask = VkAccessFlags2.TransferWriteBit,
+            OldLayout = VkImageLayout.Undefined,
+            NewLayout = VkImageLayout.TransferDstOptimal,
+            Image = gpuImage.Image,
+            SubresourceRange = new VkImageSubresourceRange
+            {
+                AspectMask = VkImageAspectFlags.ColorBit,
+                BaseMipLevel = 0,
+                LevelCount = 1,
+                BaseArrayLayer = 0,
+                LayerCount = 1
+            }
+        };
+
+        var transferDepInfo = new VkDependencyInfo
+        {
+            ImageMemoryBarrierCount = 1,
+            ImageMemoryBarriers = &transferBarrier
+        };
+
+        commandBuffer.PipelineBarrier2(transferDepInfo);
+
+        var byteSize = (ulong)(width * height * channels);
+        var stageBuffer = CreateBuffer(
+            VkBufferUsageFlags.TransferSrcBit,
+            byteSize,
+            true,
+            VmaMemoryUsage.AutoPreferHost);
+
+        MapCopyBufferData(stageBuffer, 0, imageData.AsSpan());
+
+        Span<VkBufferImageCopy> buffImageCopy = [ new VkBufferImageCopy
+        {
+            ImageSubresource =  {
+                AspectMask = VkImageAspectFlags.ColorBit,
+                MipLevel = 0,
+                BaseArrayLayer = 0,
+                LayerCount = 1
+            },
+            ImageExtent =
+            {
+                Width = (int)width,
+                Height = (int)height,
+                Depth = 1
+            }
+        }];
+
+        commandBuffer.CopyBufferToImage(
+            stageBuffer.Buffer,
+            gpuImage.Image,
+            VkImageLayout.TransferDstOptimal,
+            buffImageCopy);
+
+
+        var shaderReadBarrier = new VkImageMemoryBarrier2
+        {
+            SrcStageMask = VkPipelineStageFlags2.CopyBit,
+            SrcAccessMask = VkAccessFlags2.TransferWriteBit,
+            DstStageMask = VkPipelineStageFlags2.FragmentShaderBit,
+            DstAccessMask = VkAccessFlags2.ShaderReadBit,
+            OldLayout = VkImageLayout.TransferDstOptimal,
+            NewLayout = VkImageLayout.ShaderReadOnlyOptimal,
+            Image = gpuImage.Image,
+            SubresourceRange = new VkImageSubresourceRange
+            {
+                AspectMask = VkImageAspectFlags.ColorBit,
+                BaseMipLevel = 0,
+                LevelCount = 1,
+                BaseArrayLayer = 0,
+                LayerCount = 1
+            }
+        };
+
+        var shaderReadDepInfo = new VkDependencyInfo
+        {
+            ImageMemoryBarrierCount = 1,
+            ImageMemoryBarriers = &shaderReadBarrier
+        };
+
+        commandBuffer.PipelineBarrier2(shaderReadDepInfo);
+        _application.Images.Add(gpuImage);
+        var imageId = (uint)_application.Images.Count;
+        return (imageId, stageBuffer);
+
+    }
+
+    // public unsafe void MapCopyBufferData(GPUBuffer buffer, ByteSize64 bufferOffset, byte[] data, ByteSize64 byteSize)
+    // {
+    //     _application.VmaAllocator.MapMemory(buffer.Allocation);
+    // }
+
+    // public unsafe static void MapCopyBufferData<T>(GPUBuffer buffer, ByteSize64 bufferOffset, in T data) where T : unmanaged
+    // {
+    //     if (_application.VmaAllocator is null) return;
+
+    //     void* buffPtr = null;
+    //     if (_application.VmaAllocator.MapMemory(buffer.Allocation, &buffPtr) != VkResult.Success)
+    //     {
+    //         Log.Error("Unable to map buffer memory");
+    //         return;
+    //     }
+
+    //     try
+    //     {
+    //         byte* dstPtr = (byte*)buffPtr + bufferOffset.Value;
+    //         fixed (T* srcPtr = &data)
+    //         {
+    //             Buffer.MemoryCopy(srcPtr, dstPtr, sizeof(T), sizeof(T));
+    //         }
+    //     }
+    //     finally
+    //     {
+    //         _application.VmaAllocator.UnmapMemory(buffer.Allocation);
+    //     }
+    // }
+
+    public static unsafe void MapCopyBufferData<T>(GPUBuffer buffer, ulong bufferOffset, ReadOnlySpan<T> data) where T : unmanaged
+    {
+
+        if (_application.VmaAllocator is null) return;
+
+        if (data.IsEmpty)
+            return;
+
+        void* buffPtr = null;
+        if (_application.VmaAllocator.MapMemory(buffer.Allocation, &buffPtr) != VkResult.Success)
+        {
+            Log.Error("Unable to map buffer memory");
+
+            return;
+        }
+
+        try
+        {
+            byte* dstPtr = (byte*)buffPtr + bufferOffset;
+            long totalBytes = (long)data.Length * sizeof(T);
+
+            fixed (T* srcPtr = data)
+            {
+                Buffer.MemoryCopy(srcPtr, dstPtr, totalBytes, totalBytes);
+            }
+        }
+        finally
+        {
+            _application.VmaAllocator.UnmapMemory(buffer.Allocation);
+        }
+    }
+
+
+    public static GPUBuffer CreateBuffer(VkBufferUsageFlags usage, ulong byteSize, bool mappable, VmaMemoryUsage memoryUsage)
+    {
+        if (_application.VmaAllocator is null || _application.Device is null)
+        {
+            Log.Error("CreateBuffer VmaAllocator or Device is null");
+            return new GPUBuffer();
+        }
+        var buffInfo = new VkBufferCreateInfo
+        {
+            Size = new ByteSize64(byteSize),
+            Usage = usage,
+            SharingMode = VkSharingMode.Exclusive
+        };
+
+        var allocInfo = new VmaAllocationCreateInfo
+        {
+            Flags = mappable ? VmaAllocationCreateFlags.HostAccessSequentialWriteBit : 0,
+            Usage = memoryUsage
+        };
+
+        GPUBuffer gpuBuffer = new();
+
+        var createBuffer = _application.VmaAllocator.CreateBuffer(
+            buffInfo,
+            allocInfo,
+            out gpuBuffer.Buffer,
+            out gpuBuffer.Allocation,
+            out _);
+
+        if (createBuffer != VkResult.Success)
+        {
+            return new GPUBuffer();
+        }
+
+        if ((usage & VkBufferUsageFlags.ShaderDeviceAddressBit) != 0)
+        {
+            var vertBdaInfo = new VkBufferDeviceAddressInfo
+            {
+                Buffer = gpuBuffer.Buffer
+            };
+
+            gpuBuffer.DeviceAddress = _application.Device.GetBufferDeviceAddress(vertBdaInfo);
+        }
+
+        return gpuBuffer;
+    }
+
+    public static CommandBuffer StartTransientCommandBuffer()
+    {
+        //if(_application.Device is null) return ;
+
+        var bufferAllocateInfo = new VkCommandBufferAllocateInfo
+        {
+            CommandPool = _application.CommandPool,
+            Level = VkCommandBufferLevel.Primary,
+        };
+
+        var commandBuffer = _application.Device
+            .AllocateCommandBuffer(bufferAllocateInfo);
+
+        try
+        {
+            commandBuffer.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
+        }
+        catch (Exception ex)
+        {
+
+            Log.Error(ex);
+            _application.Device.FreeCommandBuffers(_application.CommandPool, [commandBuffer]);
+        }
+
+        return commandBuffer;
+    }
+
+    // public unsafe static void SubmitTransientCommandBuffer(CommandBuffer commandBuffer)
+    // {
+    //     commandBuffer.End();
+    //     var submitInfo = new VkSubmitInfo
+    //     {
+    //         CommandBufferCount = 1,
+    //         CommandBuffers = &commandBuffer
+    //     };
+
+    //     _application.Queue.S
+    // }
+
+
     public static void Shutdown()
     {
         _application.Device?.WaitIdle();
@@ -102,7 +498,6 @@ public static class VulkanSetup
         {
             _application.Device?.DestroySemaphore(_application.FrameResources[i].ImageAcquiredSemaphore, null);
             _application.Device?.DestroyCommandPool(_application.FrameResources[i].CommandPool, null);
-
         }
 
         _application.Device?.DestroyPipelineLayout(_application.PipelineLayout, null);
@@ -111,6 +506,8 @@ public static class VulkanSetup
         _application.Device?.DestroyShaderModule(_application.VertShader, null);
         _application.Device?.DestroyShaderModule(_application.FragmentShader, null);
 
+        //one-time use command buffer pool
+        _application.Device?.DestroyCommandPool(_application.CommandPool, null);
         DestroySwapchain();
 
         if (_application.VmaAllocator is not null)
@@ -270,13 +667,14 @@ public static class VulkanSetup
 
     public static unsafe void CreateDevice()
     {
+        //TODO: look at modern-vulkan project and redo
         if (_application.PhysicalDevice is null) return;
         var priority = 1.0f;
 
         var vulkan14Features = new VkPhysicalDeviceVulkan14Features { };
         var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true, Synchronization2 = true, Next = &vulkan14Features };
         var vulkan12Features = new VkPhysicalDeviceVulkan12Features { TimelineSemaphore = true, Next = &vulkan13Features };
-        
+
         var deviceExtensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _application.PhysicalDevice);
@@ -331,6 +729,7 @@ public static class VulkanSetup
             throw new InvalidOperationException($"Shader Compilation Error: {result.GetErrorMessage}");
         }
 
+        //todo save bytes first time and load precompiled shader next time
         return ShaderModuleExtensions.FromSpirv(
             device,
             new ReadOnlySpan<byte>(result.GetBytes(), (int)result.GetLength()),
@@ -622,6 +1021,17 @@ public static class VulkanSetup
     {
 
         if (_application.Device is null) return;
+
+        var poolInfo = new VkCommandPoolCreateInfo
+        {
+            Flags = VkCommandPoolCreateFlags.TransientBit,
+            QueueFamilyIndex = (int)_application.QueueFamilyIndex
+        };
+
+        _application.CommandPool = _application.Device.CreateCommandPool(
+            poolInfo,
+            null
+        );
 
         for (int i = 0; i < _application.FrameResources.Length; i++)
         {

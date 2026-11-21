@@ -32,6 +32,8 @@ dotnet run
 
 ## Tutorial  
 https://github.com/nickenchev/modern-vulkan
+https://github.com/nickenchev/modern-vulkan/tree/lesson_02
+https://www.howtovulkan.com/
 
 ## Example
 https://github.com/ardahamamcioglu/HelloBrutal

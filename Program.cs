@@ -14,13 +14,8 @@ internal static class Program
         });
 
         VulkanSetup.Init();
+        VulkanSetup.LoadData();
         VulkanSetup.Run();
         VulkanSetup.Shutdown();
     }
-}
-
-struct Vertex(float2 position, float3 colour)
-{
-    public float2 Position = position;
-    public float3 Color = colour;
 }
