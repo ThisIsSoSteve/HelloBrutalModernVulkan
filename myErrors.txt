@@ -1,0 +1,35 @@
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[0].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0
+
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[1].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0
+
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[2].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0
+
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[3].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0
+
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[4].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0
+
+Validation Error: [ VUID-VkQueueFamilyProperties2-sType-sType ] | MessageID = 0x3feff2ec
+vkGetPhysicalDeviceQueueFamilyProperties2(): pQueueFamilyProperties[5].sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2
+The Vulkan spec states: sType must be VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 (https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#VUID-VkQueueFamilyProperties2-sType-sType)
+Objects: 1
+    [0] VkPhysicalDevice 0x205947660c0

@@ -6,7 +6,7 @@ namespace HelloTriangle;
 [StructLayout(LayoutKind.Sequential)]
 public struct Vertex()
 {
-    public float2 Position = new(0);
+    public float3 Position = new(0);
     public float3 Color = new(1);
     public float3 Normal = new(0);
     public float2 uv = new(0);
@@ -20,9 +20,10 @@ public struct Mesh()
 
 public struct SubMesh()
 {
-    public ulong VertexStart = 0;
-    public ulong VertexCount = 0;
-    public ulong IndexStart = 0;
+    public int VertexStart = 0;
+    public int VertexCount = 0;
+    public int IndexStart = 0;
+    public int IndexCount = 0;
     public uint MaterialId = 0;
 }
 
@@ -33,3 +34,102 @@ public struct Image
     public int Channels;
     public byte[] Data;
 }
+
+public class Node
+{
+    private bool dirty = true;
+    private float3 translation = float3.Zero;
+    public float3 Translation
+    {
+        get { return translation; }
+        set
+        {
+            translation = value;
+            dirty = true;
+        }
+    }
+
+    private float3 scale = float3.One;
+    public float3 Scale
+    {
+        get { return scale; }
+        set
+        {
+            scale = value;
+            dirty = true;
+        }
+    }
+
+    floatQuat rotation = new(1, 0, 0, 0);
+    public floatQuat Rotation
+    {
+        get { return rotation; }
+        set
+        {
+            rotation = value;
+            dirty = true;
+        }
+    }
+
+    float4x4 transform = float4x4.Identity;
+    public float4x4 Transform
+    {
+        get
+        {
+            if (dirty)
+            {
+                var matScale = float4x4.CreateScale(scale);
+                var matRotate = float4x4.CreateFromQuaternion(rotation);
+                var matTranslate = float4x4.CreateTranslation(translation);
+                transform = matScale * matRotate * matTranslate;
+                dirty = false;
+            }
+            return transform;
+        }
+        set
+        {
+            float4x4.Decompose(
+                value,
+                out scale,
+                out rotation,
+                out translation
+            );
+            transform = value;
+            dirty = false;
+        }
+    }
+
+
+    public uint MeshId;
+    public uint ParentId;
+    public uint NextSiblingId;
+    public uint FirstChildId;
+}
+
+public class NodeWorld
+{
+    List<Node> nodes;
+    public readonly int maxNodes;
+
+    public NodeWorld(uint maxNodes)
+    {
+        this.maxNodes = (int)maxNodes;
+        nodes = new List<Node>(this.maxNodes);
+    }
+
+    public (Node, uint) CreateNode()
+    {
+        if(nodes.Count >= maxNodes) return (new Node(), 0);
+        nodes.Add(new Node());
+        var nodeId = nodes.Count;
+        return(nodes[nodeId - 1], (uint)nodeId);
+    }
+
+    public Node GetNode(uint nodeId)
+    {
+        return nodes[(int)nodeId - 1];
+    }
+
+
+}
+

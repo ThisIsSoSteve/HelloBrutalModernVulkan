@@ -1,16 +1,28 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Brutal;
+using Brutal.GltfApi;
+using Brutal.Numerics;
+using Brutal.Pointers;
 using Brutal.Pointers.Extensions;
 using Brutal.SdlApi;
 using Brutal.ShaderCApi;
 using Brutal.Strings;
+using Brutal.TextureApi;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using static Brutal.Logging.DefaultCategory;
 
 namespace HelloTriangle;
+
+public struct FrameConstants
+{
+    public ulong vertexBufferAddress;
+    public ulong materialBufferAddress;
+    public ulong renderItemsAddress;
+}
 
 public struct GPUImage
 {
@@ -26,11 +38,23 @@ public struct GPUBuffer
     public VmaAllocation Allocation;
 }
 
-public struct FrameResources
+public unsafe struct FrameResources
 {
     public VkCommandPool CommandPool { get; set; }
     public CommandBuffer CommandBuffer { get; set; }
     public VkSemaphore ImageAcquiredSemaphore { get; set; }
+    public VkDescriptorSet DescriptorSet { get; set; }
+    public GPUBuffer IndirectDrawBuffer { get; set; }
+    public GPUBuffer RenderItemBuffer { get; set; }
+    public VkDrawIndexedIndirectCommand* IndirectDrawPtr;
+    public RenderItem* RenderItemPtr;
+}
+
+public struct RenderItem
+{
+    public float4x4 WVP;
+    public float4x4 WorldMatrix;
+    public uint materialIndex;
 }
 
 public struct Material
@@ -53,10 +77,12 @@ public class VulkanRenderProperties
 {
     public uint VulkanApiVersion { get; } = (uint)VulkanHelpers.Api.VERSION_1_4;
     private static nint _maxFramesInFlight { get; } = 2;
+    public int MaxTextures { get; } = 1024;
     public nint MaxFramesInFlight { get; } = _maxFramesInFlight;
     public VkFormat SwapchainFormat { get; } = VkFormat.B8G8R8A8SRGB;
     public VkFormat DepthFormat { get; } = VkFormat.D32SFloat;
     public string ShadersFolder { get; } = "shaders";
+    public string ModelsFolder { get; } = "models";
 
     // vulkan core
     public SdlWindow Window { get; set; }
@@ -104,7 +130,7 @@ public class VulkanRenderProperties
 
 
     //CPU Resources
-    public Mesh[] Meshes { get; set; } = [];
+    public List<Mesh> Meshes { get; set; } = [];
     public Vertex[] Vertices { get; set; } = [];
     public uint[] Indices { get; set; } = [];
     public int VertOffset { get; set; }
@@ -121,10 +147,27 @@ public class VulkanRenderProperties
     public uint MaterialBufferId { get; set; }
 
     public List<GPUImage> Images { get; set; } = [];
-    public VkSampler[] Samplers { get; set; } = [];
-    public Texture[] Textures { get; set; } = [];
-    public GPUBuffer[] Buffers { get; set; } = [];
+    public List<VkSampler> Samplers { get; set; } = [];
+    public List<Texture> Textures { get; set; } = [];
+    public List<GPUBuffer> Buffers { get; set; } = [];
     public Material[] Materials { get; set; } = [];
+
+    //descriptors
+    public VkDescriptorSetLayout GlobalDSLayout { get; set; }
+    public VkDescriptorSet GlobalDescSet { get; set; }
+    public VkDescriptorPool DescPool { get; set; }
+
+    //game nodes and scene data
+    public NodeWorld NodeWorld { get; set; }
+    public uint RootNodeId { get; set; }
+    public uint LastRootNodeId { get; set; }
+    public List<(Node, float4x4)> NodeRenderStack { get; set; }
+
+    // camera related
+    public float CameraDistance = 10;
+    public float CameraYaw = MathF.PI / 2f;
+    public float CameraPitch = 0;
+
 }
 public static class VulkanSetup
 {
@@ -141,6 +184,9 @@ public static class VulkanSetup
             (int)_application.Width,
             (int)_application.Height,
             SdlWindowFlags.Vulkan | SdlWindowFlags.Resizable);
+
+        _application.NodeWorld = new NodeWorld(1024);
+        _application.NodeRenderStack = new List<(Node, float4x4)>(128);
 
         InitVulkan();
     }
@@ -172,6 +218,417 @@ public static class VulkanSetup
             4);
 
         _application.WhitePixelImageId = whiteImageId;
+        SubmitTransientCommandBuffer(whiteImgCmdBuff);
+        _application.VmaAllocator.DestroyBuffer(
+            whiteStagingBuffer.Buffer,
+            whiteStagingBuffer.Allocation
+        );
+
+        var sampleInfo = new VkSamplerCreateInfo
+        {
+            MagFilter = VkFilter.Nearest,
+            MinFilter = VkFilter.Nearest,
+            AddressModeU = VkSamplerAddressMode.Repeat,
+            AddressModeV = VkSamplerAddressMode.Repeat,
+            AddressModeW = VkSamplerAddressMode.Repeat,
+            CompareEnable = false
+        };
+
+        var sampler = _application.Device.CreateSampler(sampleInfo, null);
+        _application.Samplers.Add(sampler);
+
+        var whiteSamplerId = (uint)_application.Samplers.Count;
+
+        _application.Textures.Add(
+            new Texture
+            {
+                ImageId = _application.WhitePixelImageId,
+                SamplerId = whiteSamplerId
+            }
+        );
+
+
+        LoadGltf("box\\box.gltf");
+         //LoadGltf("fox\\glTF\\Fox.gltf");
+
+        // scale root node
+        // var root = _application.NodeWorld.GetNode(_application.RootNodeId);
+        // root.Scale = new float3(0.1f,0.1f,0.1f);
+        // root.Translation = new float3(0,1,0);
+        //root.setTranslation(glm::vec3(0, 1, 0));
+
+        var vertexBufferStage = CreateBuffer(
+            VkBufferUsageFlags.TransferSrcBit,
+            vertexBufferBytes,
+            true,
+            VmaMemoryUsage.Auto
+        );
+
+        var indexBufferStage = CreateBuffer(
+            VkBufferUsageFlags.TransferSrcBit,
+            indexBufferBytes,
+            true,
+            VmaMemoryUsage.Auto
+        );
+
+        var vertexBuffer = CreateBuffer(
+            VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.ShaderDeviceAddressBit,
+            vertexBufferBytes,
+            false,
+            VmaMemoryUsage.Auto
+            );
+
+        _application.VertexBufferId = AddBuffer(vertexBuffer);
+        MapCopyBufferData(vertexBufferStage, 0, _application.Vertices);
+
+        var indexBuffer = CreateBuffer(
+            VkBufferUsageFlags.IndexBufferBit | VkBufferUsageFlags.TransferDstBit,
+            indexBufferBytes,
+            false,
+            VmaMemoryUsage.Auto
+        );
+
+        _application.IndexBufferId = AddBuffer(indexBuffer);
+        MapCopyBufferData(indexBufferStage, 0, _application.Indices);
+
+        //copy staged geo data to VRAM
+        var geoCmdBuffer = StartTransientCommandBuffer();
+        var buffCopyVerts = new VkBufferCopy
+        {
+            SrcOffset = ByteSize.Zero,
+            DstOffset = ByteSize.Zero,
+            Size = new ByteSize64(vertexBufferBytes)
+        };
+
+        geoCmdBuffer.CopyBuffer(
+            vertexBufferStage.Buffer,
+            vertexBuffer.Buffer,
+            buffCopyVerts
+        );
+        // geoCmdBuffer.CopyBuffer(
+        //     vertexBufferStage.Buffer,
+        //     vertexBuffer.Buffer,
+        //     new ByteSize(vertexBufferBytes)
+        // );
+
+        var buffCopyIndices = new VkBufferCopy
+        {
+            SrcOffset = ByteSize.Zero,
+            DstOffset = ByteSize.Zero,
+            Size = new ByteSize64(indexBufferBytes)
+        };
+
+        geoCmdBuffer.CopyBuffer(
+            indexBufferStage.Buffer,
+            indexBuffer.Buffer,
+            buffCopyIndices
+        );
+        // geoCmdBuffer.CopyBuffer(
+        //     indexBufferStage.Buffer,
+        //     indexBuffer.Buffer,
+        //     new ByteSize(indexBufferBytes)
+        // );
+
+        SubmitTransientCommandBuffer(geoCmdBuffer);
+
+        _application.VmaAllocator?.DestroyBuffer(vertexBufferStage.Buffer, vertexBufferStage.Allocation);
+        _application.VmaAllocator?.DestroyBuffer(indexBufferStage.Buffer, indexBufferStage.Allocation);
+
+        //updateTextureDescriptors(); //todo
+
+        //todo:  material buffer
+    }
+
+    public static void LoadGltf(string filePath)
+    {
+        var modelPath = Path.Combine(_application.ModelsFolder, filePath);
+        Log.Info("Load Gltf: " + modelPath);
+        using var loader = new GltfLoader(modelPath);
+
+        var gltf = loader.GltfJson;
+
+        var meshIds = LoadMeshes(loader);
+
+        Log.Info($"VertOffset: {_application.VertOffset}");
+        Log.Info($"IndexOffset: {_application.IndexOffset}");
+
+        foreach (var nodeIndex in gltf.Scenes[0].Nodes)
+        {
+            var nodeId = ImportNode(
+                _application.NodeWorld,
+                gltf,
+                nodeIndex,
+                0,
+                _application.LastRootNodeId,
+                meshIds);
+
+            if (_application.RootNodeId == 0)
+            {
+                _application.RootNodeId = nodeId;
+                _application.LastRootNodeId = nodeId;
+            }
+            else
+            {
+                _application.LastRootNodeId = nodeId;
+            }
+
+        }
+
+        // Log.Info("gltf Scenes count " + gltf.Scenes.Length);
+        // Log.Info("gltf Nodes count " + gltf.Scenes[0].Nodes.Length);
+        // Log.Info("gltf Mesh name " + gltf.Meshes[0].Name);
+        // Log.Info("gltf Image name " + gltf.Images[0].Name);
+        // Log.Info("gltf Image count " + loader.LoadedImages.Length);
+        //Log.Info("gltf Image H:" + loader.LoadedImages[0]?.FaceCount + ", W:" + loader.LoadedImages[0]?.Width);
+
+    }
+
+    public static uint ImportNode(
+        NodeWorld nodeWorld,
+        Gltf gltf,
+        int nodeIndex,
+        uint parentId,
+        uint? prevSiblingId,
+        uint[] meshIds)
+    {
+        var currentNode = gltf.Nodes[nodeIndex];
+        Log.Info($"Node Name: {parentId} -> {currentNode.Name} Matrix: {currentNode.Matrix}" );
+
+        var (node, nodeId) = nodeWorld.CreateNode();
+        node.ParentId = parentId;
+
+        node.Transform = currentNode.Matrix;
+
+        if (currentNode.Mesh is int meshIndex)
+        {
+            node.MeshId = meshIds[meshIndex];
+        }
+
+        if (prevSiblingId is not null && prevSiblingId > 0)
+        {
+            nodeWorld.GetNode((uint)prevSiblingId).NextSiblingId = nodeId;
+        }
+
+        uint lastChildId = 0;
+        if (currentNode.Children is not null)
+        {
+            foreach (var childIndex in currentNode.Children)
+            {
+                lastChildId = ImportNode(
+                    nodeWorld,
+                    gltf,
+                    childIndex,
+                    nodeId,
+                    lastChildId,
+                    meshIds);
+            }
+        }
+
+        if (node.FirstChildId == 0)
+        {
+            node.FirstChildId = lastChildId;
+        }
+
+        return nodeId;
+    }
+
+    public static uint[] LoadMeshes(
+        GltfLoader loader
+    //,List<uint> materialIds
+    )
+    {
+        var meshIds = new uint[loader.GltfJson.Meshes.Length + 1];//new List<uint>(loader.GltfJson.Meshes.Length + 1);
+        for (int i = 0; i < loader.GltfJson.Meshes.Length; i++)
+        {
+            var mesh = loader.GltfJson.Meshes[i];
+            var newMesh = new Mesh
+            {
+                Name = mesh.Name,
+                SubMeshes = new SubMesh[mesh.Primitives.Length]
+            };
+
+
+            //copy the vertex data
+            for (var s = 0; s < mesh.Primitives.Length; s++)
+            {
+                var primitive = mesh.Primitives[s];
+                //newMesh.SubMeshes[s].MaterialId = materialIds[primitive.material];
+                newMesh.SubMeshes[s].VertexStart = _application.VertOffset;
+                // foreach (var attr in primitive.Attributes)
+                // {
+                //     Log.Info("Key: " + attr.Key + ", Value: " + attr.Value);
+                // }
+
+                //todo: get NORMAL, COLOR_0,TEXCOORD_0  etc
+
+                if (!primitive.Attributes.TryGetValue("POSITION", out var positionAccessor))
+                    continue;
+                var accessorCount = loader.GltfJson.Accessors[positionAccessor].Count;
+                //Log.Info("accessorCount: " + accessorCount);
+                Log.Info("total: " + (_application.VertOffset + accessorCount) + "/" + _application.Vertices.Length);
+
+                if (!(_application.VertOffset + accessorCount <= _application.Vertices.Length))
+                {
+                    Log.Error("Not enough space to load vertices");
+                    break;
+                }
+                newMesh.SubMeshes[s].VertexCount = accessorCount;
+                WriteAttribute(loader, positionAccessor);
+
+                _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
+
+                if (primitive.Indices is not null && primitive.Indices != -1)
+                {
+                    var primitiveIndex = (int)primitive.Indices;
+                    var accessor = loader.GltfJson.Accessors[primitiveIndex];
+                    var bufferView = loader.GltfJson.BufferViews[(int)accessor.BufferView];
+                    var buffer = loader.GltfJson.Buffers[(int)bufferView.Buffer];
+
+                    newMesh.SubMeshes[s].IndexStart = _application.IndexOffset;
+                    newMesh.SubMeshes[s].IndexCount = accessor.Count;
+
+                    var bytes = loader.GetOrLoadBuffer(bufferView.Buffer);
+                    if (_application.IndexOffset + accessor.Count <= _application.Indices.Length)
+                    {
+                        var start = bufferView.ByteOffset + accessor.ByteOffset;
+                        for (var idx = 0; idx < accessor.Count; idx++)
+                        {
+                            uint value = accessor.ComponentType switch
+                            {
+                                Accessor.ComponentTypeEnum.UnsignedByte => bytes[start + idx],
+                                Accessor.ComponentTypeEnum.UnsignedShort => MemoryMarshal.Read<ushort>(bytes.Slice(start + idx * 2, 2)),
+                                Accessor.ComponentTypeEnum.UnsignedInt => MemoryMarshal.Read<uint>(bytes.Slice(start + idx * 4, 4)),
+                                _ => throw new NotSupportedException("Unsupported index type")
+                            };
+                            _application.Indices[_application.IndexOffset + idx] = value;
+                        }
+
+                        // if (accessor.ComponentType == Accessor.ComponentTypeEnum.UnsignedInt)
+                        // {
+                        //     //todo:revisit i doubt this works
+                        //     for (var idx = 0; idx < accessor.Count; ++idx)
+                        //     {
+                        //         //var elementOffset = bufferView.ByteOffset + accessor.ByteOffset;
+                        //         var component = MemoryMarshal.Read<uint>(bytes.Slice(idx, sizeof(uint)));
+                        //         //Log.Info($"Vertex {i}: {component.X}, {component.Y}, {component.Z}");
+                        //         _application.Indices[_application.IndexOffset + idx] = component;
+                        //     }
+                        // }
+
+                    }
+                    else
+                    {
+                        Log.Error("Not enough space for indices");
+                    }
+
+                    _application.IndexOffset += newMesh.SubMeshes[s].IndexCount;
+                }
+            }
+
+            _application.Meshes.Add(newMesh);//todo: change so n number of meshes can be loaded
+            meshIds[i] = (uint)_application.Meshes.Count;
+        }
+
+        return meshIds;
+    }
+
+    public unsafe static bool CreateDescriptorSets()
+    {
+        if (_application.Device is null)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<VkDescriptorPoolSize> poolSizes = [
+            new VkDescriptorPoolSize{
+                Type = VkDescriptorType.CombinedImageSampler,
+                DescriptorCount = _application.MaxTextures
+            }
+        ];
+
+        var poolInfo = new VkDescriptorPoolCreateInfo
+        {
+            Flags = VkDescriptorPoolCreateFlags.UpdateAfterBindBit,
+            MaxSets = 1,
+            PoolSizeCount = poolSizes.Length,
+            PoolSizes = poolSizes.AsPointer()
+        };
+
+        _application.DescPool = _application.Device.CreateDescriptorPool(
+                poolInfo, null
+            );
+
+        // global descriptor set
+        ReadOnlySpan<VkDescriptorSetLayoutBinding> bindings = [
+            new VkDescriptorSetLayoutBinding{
+                Binding = 0,
+                DescriptorType = VkDescriptorType.CombinedImageSampler,
+                DescriptorCount = _application.MaxTextures,
+                StageFlags = VkShaderStageFlags.FragmentBit
+            }
+        ];
+
+        ReadOnlySpan<VkDescriptorBindingFlags> flags = [
+          VkDescriptorBindingFlags.PartiallyBoundBit | VkDescriptorBindingFlags.UpdateAfterBindBit
+        ];
+
+        var flagsInfo = new VkDescriptorSetLayoutBindingFlagsCreateInfo
+        {
+            BindingCount = flags.Length,
+            BindingFlags = flags.AsPointer()
+        };
+
+        var layoutInfo = new VkDescriptorSetLayoutCreateInfo
+        {
+            Next = &flagsInfo,
+            Flags = VkDescriptorSetLayoutCreateFlags.UpdateAfterBindPoolBit,
+            BindingCount = bindings.Length,
+            Bindings = bindings.AsPointer()
+        };
+
+        _application.GlobalDSLayout = _application.Device.CreateDescriptorSetLayout(
+            layoutInfo,
+             null);
+
+        var globalDSLayout = _application.GlobalDSLayout;
+
+        var descSetAllocInfo = new VkDescriptorSetAllocateInfo
+        {
+            DescriptorPool = _application.DescPool,
+            DescriptorSetCount = 1,
+            SetLayouts = &globalDSLayout
+        };
+
+        Span<VkDescriptorSet> descriptionSets = [new VkDescriptorSet()];
+
+        _application.Device.AllocateDescriptorSets(
+            descSetAllocInfo,
+            descriptionSets
+             );
+
+        _application.GlobalDescSet = descriptionSets[0];
+
+        return true;
+    }
+
+    public static unsafe void WriteAttribute(GltfLoader loader, int accessorIndex)
+    {
+        var accessor = loader.GltfJson.Accessors[accessorIndex];
+        var bufferView = loader.GltfJson.BufferViews[(int)accessor.BufferView];
+        //var buffer = loader.GltfJson.Buffers[bufferView.Buffer];
+        var bufferOffset = bufferView.ByteOffset + accessor.ByteOffset;
+        var stride = bufferView.ByteStride ?? sizeof(float3); //!= 0 ? bufferView.ByteStride : sizeof(int);
+
+        var bytes = loader.GetOrLoadBuffer(bufferView.Buffer);
+
+        for (var i = 0; i < accessor.Count; i++)
+        {
+            var elementOffset = bufferOffset + i * stride;
+            var component = MemoryMarshal.Read<float3>(bytes.Slice(elementOffset, 12));
+            //Log.Info($"Vertex {i}: {component.X}, {component.Y}, {component.Z}");
+            _application.Vertices[_application.VertOffset + i].Position = component;
+        }
+
 
     }
 
@@ -388,7 +845,7 @@ public static class VulkanSetup
 
             fixed (T* srcPtr = data)
             {
-                Buffer.MemoryCopy(srcPtr, dstPtr, totalBytes, totalBytes);
+                System.Buffer.MemoryCopy(srcPtr, dstPtr, totalBytes, totalBytes);
             }
         }
         finally
@@ -397,6 +854,56 @@ public static class VulkanSetup
         }
     }
 
+    public static uint AddBuffer(GPUBuffer buffer)
+    {
+        _application.Buffers.Add(buffer);
+        return (uint)_application.Buffers.Count;
+    }
+
+    public unsafe static bool CreateIndirectDrawBuffers()
+    {
+        for (int i = 0; i < _application.FrameResources.Length; i++)
+        {
+            ref var res = ref _application.FrameResources[i];
+            var indirectBuffByteSize = (ulong)_application.NodeWorld.maxNodes * 20;//sizeof(VkDrawIndexedIndirectCommand)
+            res.IndirectDrawBuffer = CreateBuffer(
+                VkBufferUsageFlags.IndirectBufferBit,
+                indirectBuffByteSize,
+                true,
+                VmaMemoryUsage.Auto
+            );
+
+            void* indBuffPtr = null;
+            if (_application.VmaAllocator?.MapMemory(res.IndirectDrawBuffer.Allocation, &indBuffPtr) != VkResult.Success)
+            {
+                Log.Error("Unable to map buffer memory");
+
+                return false;
+            }
+
+            res.IndirectDrawPtr = new Ptr<VkDrawIndexedIndirectCommand>((VkDrawIndexedIndirectCommand*)indBuffPtr);
+
+            var renderItemByteSize = _application.NodeWorld.maxNodes * sizeof(RenderItem);
+            res.RenderItemBuffer = CreateBuffer(
+                VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.ShaderDeviceAddressBit,
+                (ulong)renderItemByteSize,
+                true,
+                VmaMemoryUsage.Auto
+            );
+
+            void* riBuffPtr = null;
+            if (_application.VmaAllocator?.MapMemory(res.RenderItemBuffer.Allocation, &riBuffPtr) != VkResult.Success)
+            {
+                Log.Error("Unable to map buffer memory");
+
+                return false;
+            }
+
+            res.RenderItemPtr = new Ptr<RenderItem>((RenderItem*)riBuffPtr);
+        }
+
+        return true;
+    }
 
     public static GPUBuffer CreateBuffer(VkBufferUsageFlags usage, ulong byteSize, bool mappable, VmaMemoryUsage memoryUsage)
     {
@@ -472,22 +979,48 @@ public static class VulkanSetup
         return commandBuffer;
     }
 
-    // public unsafe static void SubmitTransientCommandBuffer(CommandBuffer commandBuffer)
-    // {
-    //     commandBuffer.End();
-    //     var submitInfo = new VkSubmitInfo
-    //     {
-    //         CommandBufferCount = 1,
-    //         CommandBuffers = &commandBuffer
-    //     };
+    public unsafe static void SubmitTransientCommandBuffer(CommandBuffer commandBuffer)
+    {
+        if (_application.Queue is null || _application.Device is null) return;
+        commandBuffer.End();
+        var handle = commandBuffer.Handle;
+        var submitInfo = new VkSubmitInfo
+        {
+            CommandBufferCount = 1,
+            CommandBuffers = &handle
+        };
 
-    //     _application.Queue.S
-    // }
+        _application.Queue.Submit([submitInfo], VkFence.NullHandle);
+        _application.Queue.WaitIdle();
+        _application.Device.FreeCommandBuffers(_application.CommandPool, [commandBuffer]);
+    }
 
 
     public static void Shutdown()
     {
         _application.Device?.WaitIdle();
+
+        _application.Device?.DestroyDescriptorSetLayout(_application.GlobalDSLayout, null);
+        _application.Device?.DestroyDescriptorPool(_application.DescPool, null);
+
+
+        for (int i = 0; i < _application.Images.Count; i++)
+        {
+            _application.Device?.DestroyImageView(_application.Images[i].ImageView, null);
+            _application.Device?.DestroyImage(_application.Images[i].Image, null);
+            _application.VmaAllocator?.FreeMemory(_application.Images[i].Allocation);
+        }
+
+        for (int i = 0; i < _application.Samplers.Count; i++)
+        {
+            _application.Device?.DestroySampler(_application.Samplers[i], null);
+        }
+
+        for (int i = 0; i < _application.Buffers.Count; i++)
+        {
+            _application.Device?.DestroyBuffer(_application.Buffers[i].Buffer, null);
+            _application.VmaAllocator?.FreeMemory(_application.Buffers[i].Allocation);
+        }
 
         if (_application.TimelineSemaphore.IsNotNull())
         {
@@ -498,16 +1031,24 @@ public static class VulkanSetup
         {
             _application.Device?.DestroySemaphore(_application.FrameResources[i].ImageAcquiredSemaphore, null);
             _application.Device?.DestroyCommandPool(_application.FrameResources[i].CommandPool, null);
+
+            _application.VmaAllocator?.UnmapMemory(_application.FrameResources[i].IndirectDrawBuffer.Allocation);
+            _application.Device?.DestroyBuffer(_application.FrameResources[i].IndirectDrawBuffer.Buffer, null);
+            _application.VmaAllocator?.FreeMemory(_application.FrameResources[i].IndirectDrawBuffer.Allocation);
+
+            _application.VmaAllocator?.UnmapMemory(_application.FrameResources[i].RenderItemBuffer.Allocation);
+            _application.Device?.DestroyBuffer(_application.FrameResources[i].RenderItemBuffer.Buffer, null);
+            _application.VmaAllocator?.FreeMemory(_application.FrameResources[i].RenderItemBuffer.Allocation);
+
         }
+        //one-time use command buffer pool
+        _application.Device?.DestroyCommandPool(_application.CommandPool, null);
 
         _application.Device?.DestroyPipelineLayout(_application.PipelineLayout, null);
         _application.Device?.DestroyPipeline(_application.Pipeline, null);
 
         _application.Device?.DestroyShaderModule(_application.VertShader, null);
         _application.Device?.DestroyShaderModule(_application.FragmentShader, null);
-
-        //one-time use command buffer pool
-        _application.Device?.DestroyCommandPool(_application.CommandPool, null);
         DestroySwapchain();
 
         if (_application.VmaAllocator is not null)
@@ -566,9 +1107,20 @@ public static class VulkanSetup
         CreateDevice();
         CreateVmaAllocator();
         CreateSwapchain(_application.Width, _application.Height);
+        if (!CreateDescriptorSets())
+        {
+            Log.Error("Error creating descriptor sets");
+            return;
+        }
+
         CreateGraphicsPipeline();
         CreateSyncResources();
         CreateCommandBuffers();
+        if (!CreateIndirectDrawBuffers())
+        {
+            Log.Error("Couldn't create buffers for indirect-drawing");
+            return;
+        }
     }
 
     public static void CreateInstance()
@@ -589,7 +1141,7 @@ public static class VulkanSetup
                AppInfo = new VkApplicationInfo { ApiVersion = (int)_application.VulkanApiVersion },
                Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
                EnabledExtensions = instanceExtensions,
-               EnabledLayers = []
+               EnabledLayers = ["VK_LAYER_KHRONOS_validation"]
            }
        );
     }
@@ -672,12 +1224,40 @@ public static class VulkanSetup
         var priority = 1.0f;
 
         var vulkan14Features = new VkPhysicalDeviceVulkan14Features { };
-        var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true, Synchronization2 = true, Next = &vulkan14Features };
-        var vulkan12Features = new VkPhysicalDeviceVulkan12Features { TimelineSemaphore = true, Next = &vulkan13Features };
+        var vulkan13Features = new VkPhysicalDeviceVulkan13Features
+        {
+            Next = &vulkan14Features,
+            Synchronization2 = true,
+            DynamicRendering = true,
+        };
+        var vulkan12Features = new VkPhysicalDeviceVulkan12Features
+        {
+            Next = &vulkan13Features,
+            DescriptorIndexing = true,
+            ShaderSampledImageArrayNonUniformIndexing = true,
+            DescriptorBindingSampledImageUpdateAfterBind = true,
+            DescriptorBindingPartiallyBound = true,
+            RuntimeDescriptorArray = true,
+            ScalarBlockLayout = true,
+            TimelineSemaphore = true,
+            BufferDeviceAddress = true
+        };
+
+        var features = new VkPhysicalDeviceFeatures2
+        {
+            Next = &vulkan12Features,
+            Features = {
+                MultiDrawIndirect = true,
+                // DrawIndirectFirstInstance = true,
+                ShaderInt64 = true
+            }
+        };
 
         var deviceExtensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
-        VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _application.PhysicalDevice);
+        VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(
+            deviceExtensions,
+         _application.PhysicalDevice);
 
         //var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true };
 
@@ -693,7 +1273,7 @@ public static class VulkanSetup
                         QueuePriorities = &priority
                     }
                 ],
-                Next = &vulkan12Features,
+                Next = &features,
             }
         );
 
@@ -717,7 +1297,7 @@ public static class VulkanSetup
         compilerOptions.SetTargetEnv(TargetEnv.Vulkan, _application.VulkanApiVersion);
         compilerOptions.SetTargetSpirv(SpirvVersion._1_6);
         compilerOptions.SetOptimizationLevel(OptimizationLevel.Performance);
-        var result = compiler.Compile(
+        using var result = compiler.Compile(
             shader,
             shaderKind,
             Utf8.GetBytes(shaderPath),
@@ -726,13 +1306,13 @@ public static class VulkanSetup
 
         if (result.GetCompilationStatus() != CompilationStatus.Success)
         {
-            throw new InvalidOperationException($"Shader Compilation Error: {result.GetErrorMessage}");
+            throw new InvalidOperationException($"Shader Compilation Error: {result.GetErrorMessage()}");
         }
 
         //todo save bytes first time and load precompiled shader next time
         return ShaderModuleExtensions.FromSpirv(
             device,
-            new ReadOnlySpan<byte>(result.GetBytes(), (int)result.GetLength()),
+            new ReadOnlySpan<byte>(result.GetBytes(), (int)(ByteSize)result.GetLength()),
             null
         );
     }
@@ -887,13 +1467,20 @@ public static class VulkanSetup
     {
         if (_application.Device is null) return;
 
+        var pushConstRange = new VkPushConstantRange
+        {
+            StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            Offset = ByteSize.Zero,
+            Size = new ByteSize32((uint)sizeof(FrameConstants))
+        };
+
         _application.PipelineLayout = _application.Device.CreatePipelineLayout(
-            [],
-            [],
+            [_application.GlobalDSLayout],
+            [pushConstRange],
             null
         );
 
-        _application.VertShader = CreateShaderModule(_application.Device, "shader1.vert", ShaderKind.VertexShader);
+        _application.VertShader = CreateShaderModule(_application.Device, "shader.vert", ShaderKind.VertexShader);
         _application.FragmentShader = CreateShaderModule(_application.Device, "shader.frag", ShaderKind.FragmentShader);
 
         var shaderStages = new ShaderStages(
@@ -908,11 +1495,17 @@ public static class VulkanSetup
         var renderInfo = new VkPipelineRenderingCreateInfo
         {
             ColorAttachmentCount = 1,
-            ColorAttachmentFormats = &format
+            ColorAttachmentFormats = &format,
+            DepthAttachmentFormat = _application.DepthFormat
         };
 
-        var vertInputInfo = new VertexInput(1, 2)
-        .AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
+        var vertInputInfo = new VkPipelineVertexInputStateCreateInfo
+        {
+
+        };
+
+        //new VertexInput(1, 2)
+        //.AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
 
         var depthStencilInfo = new VkPipelineDepthStencilStateCreateInfo
         {
@@ -969,7 +1562,7 @@ public static class VulkanSetup
                 Next = &renderInfo,
                 StageCount = shaderStages.Count,
                 Stages = shaderStages,
-                VertexInputState = vertInputInfo,
+                VertexInputState = &vertInputInfo,
                 InputAssemblyState = Presets.InputAssembly.TriangleList,
                 ViewportState = &viewportInfo,
                 RasterizationState = &rasterInfo,
@@ -978,6 +1571,7 @@ public static class VulkanSetup
                 ColorBlendState = &blendInfo,
                 DynamicState = &dynamicStateInfo,
                 Layout = _application.PipelineLayout,
+                RenderPass = VkRenderPass.NullHandle
             },
             null
         );
@@ -1097,9 +1691,9 @@ public static class VulkanSetup
 
         var acquireResult = device.AcquireNextImageKHR(
             swapchain,
-            -1,
+            nint.MaxValue,
             ImageAcquireSemaphore,
-            default,
+            VkFence.NullHandle,
             out var imageIndex);
 
         if (acquireResult == VkResult.ErrorOutOfDateKHR)
@@ -1111,10 +1705,81 @@ public static class VulkanSetup
         {
             _application.RequireSwapchainRecreate = true;
         }
+
+        // traverse entire scene and record MDI draw commands
+
+        var camPosition = new float3(
+            MathF.Cos(_application.CameraYaw) * MathF.Cos(_application.CameraPitch),
+            MathF.Sin(_application.CameraPitch),
+            MathF.Sin(_application.CameraYaw) * MathF.Cos(_application.CameraPitch)
+            ) * _application.CameraDistance;
+
+        var aspectRatio = _application.Width / (float)_application.Height;
+        var matView = float4x4.CreateLookAt(
+            camPosition,
+            float3.Zero,
+            new float3(0f, 1f, 0f));
+        var matProj = float4x4.CreatePerspectiveFieldOfView(
+            MathF.PI / 4f,
+            aspectRatio,
+            0.01f,
+            1000.0f);
+
+        var matViewProj = matView * matProj;
+
         // var cmdBeginInfo = new VkCommandBufferBeginInfo
         // {
         //   Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit  
         // };
+
+        _application.NodeRenderStack.Clear();
+        var nodeId = _application.RootNodeId;
+        while (nodeId > 0)
+        {
+            var node = _application.NodeWorld.GetNode(nodeId);
+            _application.NodeRenderStack.Add((node, float4x4.Identity));
+            nodeId = node.NextSiblingId;
+        }
+
+        var drawIndex = 0;
+        while (_application.NodeRenderStack.Count > 0)
+        {
+            var (node, parentTransform) = _application.NodeRenderStack.Last();
+            _application.NodeRenderStack.RemoveAt(_application.NodeRenderStack.Count - 1);
+
+            var matWorld = parentTransform * node.Transform;
+
+            if (node.MeshId > 0)
+            {
+                var mesh = _application.Meshes[(int)node.MeshId - 1];
+                foreach (var subMesh in mesh.SubMeshes)
+                {
+                    res.IndirectDrawPtr[drawIndex] = new VkDrawIndexedIndirectCommand()
+                    {
+                        IndexCount = subMesh.IndexCount,
+                        InstanceCount = 1,
+                        FirstIndex = subMesh.IndexStart,
+                        VertexOffset = subMesh.VertexStart,
+                        FirstInstance = drawIndex
+                    };
+
+                    res.RenderItemPtr[drawIndex] = new RenderItem()
+                    {
+                        WVP =  matWorld * matViewProj,
+                        WorldMatrix = matWorld,
+                        materialIndex = 0//subMesh.MaterialId - 1 
+                    };
+                    drawIndex++;
+                }
+            }
+            var childNodeId = node.FirstChildId;
+            while (childNodeId > 0)
+            {
+                var child = _application.NodeWorld.GetNode(childNodeId);
+                _application.NodeRenderStack.Add((child, matWorld));
+                childNodeId = child.NextSiblingId;
+            }
+        }
 
         res.CommandBuffer.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
         //new VkBeginCommandBuffer().Invoke(res.CommandBuffer,&cmdBeginInfo);
@@ -1136,7 +1801,7 @@ public static class VulkanSetup
                     BaseMipLevel = 0,
                     LevelCount = 1,
                     BaseArrayLayer = 0,
-                    LayerCount = 0
+                    LayerCount = 1
                 }
             },
             new VkImageMemoryBarrier2
@@ -1154,7 +1819,7 @@ public static class VulkanSetup
                     BaseMipLevel = 0,
                     LevelCount = 1,
                     BaseArrayLayer = 0,
-                    LayerCount = 0
+                    LayerCount = 1
                 }
             }
         ];
@@ -1177,11 +1842,7 @@ public static class VulkanSetup
             StoreOp = VkAttachmentStoreOp.Store,
             ClearValue = new VkClearValue
             {
-                DepthStencil = new VkClearDepthStencilValue
-                {
-                    Depth = 1.0f,
-                    Stencil = 0
-                }
+                Color = new VkClearColorValue { Float32 = new float4(0.3f, 0.3f, 1f, 1f) },
             }
         };
 
@@ -1222,15 +1883,41 @@ public static class VulkanSetup
             DepthAttachment = &depthAttachInfo
         };
 
+        //setup frame data
+        res.CommandBuffer.BindDescriptorSets(VkPipelineBindPoint.Graphics,
+        _application.PipelineLayout,
+        0,
+        [_application.GlobalDescSet],
+        new Span<ByteSize32>());
+
+        FrameConstants frameConstants;
+        GPUBuffer vertBuffer = _application.Buffers[(int)_application.VertexBufferId - 1];
+        GPUBuffer materialBuffer = _application.Buffers[(int)_application.MaterialBufferId];
+        frameConstants.vertexBufferAddress = vertBuffer.DeviceAddress.Value;
+        frameConstants.materialBufferAddress = materialBuffer.DeviceAddress.Value;
+        frameConstants.renderItemsAddress = res.RenderItemBuffer.DeviceAddress.Value;
+        res.CommandBuffer.PushConstants(
+            _application.PipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            ByteSize.Zero,
+            frameConstants
+        );
+
+        GPUBuffer idxBuffer = _application.Buffers[(int)_application.IndexBufferId - 1];
+        res.CommandBuffer.BindIndexBuffer(idxBuffer.Buffer, ByteSize.Zero, VkIndexType.UInt32);
+
+
 
         res.CommandBuffer.BeginRendering(renderingInfo);
         {
             VkViewport[] viewport = [ new VkViewport
                 {
                     X = 0,
-                    Y = 0,
+                    Y = _application.SwapchainHeight,
                     Width = _application.SwapchainWidth,
-                    Height = _application.SwapchainHeight
+                    Height = -_application.SwapchainHeight,
+                    MinDepth = 0,
+                    MaxDepth = 1
                 }
             ];
 
@@ -1253,8 +1940,13 @@ public static class VulkanSetup
 
             res.CommandBuffer.SetScissor(0, scissor);
             res.CommandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _application.Pipeline);
-            res.CommandBuffer.Draw(3, 1, 0, 0);
-
+            //res.CommandBuffer.Draw(3, 1, 0, 0);
+            res.CommandBuffer.DrawIndexedIndirect(
+                res.IndirectDrawBuffer.Buffer,
+               ByteSize.Zero,
+               drawIndex,
+              new ByteSize(20)
+            );
         }
         res.CommandBuffer.EndRendering();
 
@@ -1265,11 +1957,11 @@ public static class VulkanSetup
             {
 
                 SrcStageMask = VkPipelineStageFlags2.ColorAttachmentOutputBit,
-                SrcAccessMask = VkAccessFlags2.None,
-                DstStageMask = VkPipelineStageFlags2.ColorAttachmentOutputBit,
-                DstAccessMask = VkAccessFlags2.ColorAttachmentWriteBit,
-                OldLayout = VkImageLayout.Undefined,
-                NewLayout = VkImageLayout.ColorAttachmentOptimal,
+                SrcAccessMask = VkAccessFlags2.ColorAttachmentWriteBit,
+                DstStageMask = VkPipelineStageFlags2.None,//VkPipelineStageFlags2.ColorAttachmentOutputBit,
+                DstAccessMask = 0,//VkAccessFlags2.ColorAttachmentWriteBit,
+                OldLayout = VkImageLayout.ColorAttachmentOptimal,
+                NewLayout = VkImageLayout.PresentSrcKHR,
                 Image = _application.SwapchainImages![imageIndex],
                 SubresourceRange = new VkImageSubresourceRange
                 {
@@ -1277,7 +1969,7 @@ public static class VulkanSetup
                     BaseMipLevel = 0,
                     LevelCount = 1,
                     BaseArrayLayer = 0,
-                    LayerCount = 0
+                    LayerCount = 1
                 }
             };
 
