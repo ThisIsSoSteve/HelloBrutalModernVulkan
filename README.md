@@ -44,3 +44,9 @@ https://downgit.github.io/#/home
 
 ## GLTF model samples
 https://github.com/KhronosGroupArchives/glTF-Sample-Models/tree/main/
+
+
+todo: look at Brutal.Vulkan.Abstractions to replace some of the call i do (DescriptorSetLayoutEx)
+https://github.com/ahwootech/BRUTAL/blob/main/samples/Hello/HelloVulkanAbstractions.cs
+
+todo: look at Brutal.Collections, NativeLists to replace list

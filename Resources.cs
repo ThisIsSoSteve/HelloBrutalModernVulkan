@@ -60,7 +60,7 @@ public class Node
         }
     }
 
-    floatQuat rotation = new(1, 0, 0, 0);
+    floatQuat rotation = floatQuat.Identity;
     public floatQuat Rotation
     {
         get { return rotation; }
@@ -133,3 +133,10 @@ public class NodeWorld
 
 }
 
+public enum PrimitiveAttributes
+{
+    Position,
+    Normal,
+    Color,
+    Texture
+}
