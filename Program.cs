@@ -1,5 +1,4 @@
-﻿using Brutal.Numerics;
-using HelloTriangle;
+﻿using HelloBrutalModernVulkan;
 using Brutal.Logging;
 using Microsoft.Extensions.Logging;
 

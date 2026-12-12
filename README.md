@@ -1,11 +1,11 @@
-# Hello Triangle
+# Hello Brutal Modern Vulkan
 https://github.com/ahwootech/BRUTAL/blob/main/samples/Demo/DemoVulkan.cs
 https://github.com/ahwootech/BRUTAL
 
 ## Create new project
 ```
-dotnet new console -n HelloTriangle
-cd /HelloTriangle
+dotnet new console -n HelloBrutalModernVulkan
+cd /HelloBrutalModernVulkan
 code .
 ```
 

@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Brutal.Numerics;
 
-namespace HelloTriangle;
+namespace HelloBrutalModernVulkan;
 
 [StructLayout(LayoutKind.Sequential)]
 public struct Vertex()

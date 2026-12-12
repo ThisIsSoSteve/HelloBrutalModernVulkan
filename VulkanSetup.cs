@@ -16,7 +16,7 @@ using Brutal.VulkanApi.Vma;
 using static Brutal.GltfApi.Sampler;
 using static Brutal.Logging.DefaultCategory;
 
-namespace HelloTriangle;
+namespace HelloBrutalModernVulkan;
 
 public struct FrameConstants
 {
@@ -181,7 +181,7 @@ public static class VulkanSetup
         Sdl.Init.Initialize(SdlInitFlags.Video);
 
         _application.Window = Sdl.Video.CreateWindow(
-            "Hello Triangle",
+            "Hello Brutal Modern Vulkan",
             (int)_application.Width,
             (int)_application.Height,
             SdlWindowFlags.Vulkan | SdlWindowFlags.Resizable);
