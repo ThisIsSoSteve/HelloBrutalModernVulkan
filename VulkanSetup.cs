@@ -204,7 +204,7 @@ public static class VulkanSetup
         var totalVerts = vertexBufferBytes / Unsafe.SizeOf<Vertex>();
         var totalIndices = indexBufferBytes / sizeof(uint);
         _application.Vertices = new Vertex[totalVerts];
-        Array.Fill(_application.Vertices, new Vertex());
+        //Array.Fill(_application.Vertices, new Vertex());
         _application.Indices = new uint[totalIndices];
 
         // fallback 1x1 white texture base color texture (0-index in tex array)
@@ -261,14 +261,15 @@ public static class VulkanSetup
         // ];
 
 
-        LoadGltf("box\\box.gltf");
-        //LoadGltf("fox\\glTF\\Fox.gltf");
+        LoadGltf("fox\\glTF\\Fox.gltf");
+        //LoadGltf("box\\box.gltf");
 
         // scale root node
-        //var root = _application.NodeWorld.GetNode(_application.RootNodeId);
+        var root = _application.NodeWorld.GetNode(_application.RootNodeId);
         //root.Rotation = floatQuat.CreateFromYawPitchRoll(90,0,10);
-        // root.Scale = new float3(0.1f,0.1f,0.1f);
-        // root.Translation = new float3(0,1,0);
+        var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
+        sub.Scale = new float3(0.05f,0.05f,0.05f);
+        sub.Translation = new float3(0,-2,0);
         //root.setTranslation(glm::vec3(0, 1, 0));
 
         var vertexBufferStage = CreateBuffer(
@@ -396,7 +397,8 @@ public static class VulkanSetup
         var imageIds = UploadImage(images); // load images into VRAM 
 
         var samplerIds = LoadSamplers(model);
-        var textureIds = LoadTexture(model,imageIds, samplerIds);
+        var textureIds = LoadTexture(model, imageIds, samplerIds);
+        //Log.Info($"Number of Textures {_application.Textures.Count}");
         var materialIds = LoadMaterials(model, textureIds);
         var meshIds = LoadMeshes(loader, materialIds);
 
@@ -436,7 +438,7 @@ public static class VulkanSetup
 
     public static uint[] LoadMaterials(Gltf model, uint[] textureIds)
     {
-        if(model.Materials is null )
+        if (model.Materials is null)
         {
             return [];
         }
@@ -453,7 +455,7 @@ public static class VulkanSetup
                         mat.PbrMetallicRoughness.BaseColorFactor[1],
                         mat.PbrMetallicRoughness.BaseColorFactor[2],
                         mat.PbrMetallicRoughness.BaseColorFactor[3]),
-                        TextureIndex = mat.PbrMetallicRoughness.BaseColorTexture is not null ?
+                    TextureIndex = mat.PbrMetallicRoughness.BaseColorTexture is not null ?
                             textureIds[mat.PbrMetallicRoughness.BaseColorTexture.Index] - 1 : 0
                 }
             );
@@ -474,12 +476,14 @@ public static class VulkanSetup
             var image = images[i];
             if (image.Data is not null)
             {
-                var (whiteImageId, whiteStagingBuffer) = CreateImage(
+                var (imageId, stagingBuffer) = CreateImage(
                    commandBuffer,
                    image.Data,
                    (uint)image.Width,
                    (uint)image.Height,
                    image.Channels);
+                   imageIds[i] = imageId;
+                   stagingBuffers[i] = stagingBuffer;
             }
             else
             {
@@ -502,18 +506,29 @@ public static class VulkanSetup
 
         for (int i = 0; i < images.Length; i++)
         {
-            var image = images[i];
+            //var image = images[i];
             var imagePath = Path.Combine(path, model.Images[i].Uri);
-            var loadedImage = Brutal.TextureApi.Stb.Loader.LoadFromFile(imagePath);
-            image.Data = loadedImage.Data.ToArray();
-            image.Width = loadedImage.Width;
-            image.Height = loadedImage.Height;
-            image.Channels = loadedImage.Channels;
+            
+            var loadedImage = Brutal.TextureApi.Stb.Loader
+            .LoadFromFile(imagePath,
+            new Brutal.TextureApi.Stb.Loader.LoadSettings
+            {
+                ForceChannels = 4,
+                ForceDataType = Brutal.StbApi.Stb.DataType._8Bit
+            });
+            images[i].Data = loadedImage.Data.ToArray();
+            images[i].Width = loadedImage.Width;
+            images[i].Height = loadedImage.Height;
+            images[i].Channels = loadedImage.Channels;
 
-            if (image.Data is null)
+            if (images[i].Data is null)
             {
                 Log.Error("Failed to load image: " + imagePath);
             }
+            Log.Info(imagePath);
+            Log.Info(images[i].Data.Length.ToString());
+            Log.Info(images[i].Height.ToString());
+            Log.Info(images[i].Width.ToString());
         }
 
         return images;
@@ -521,7 +536,7 @@ public static class VulkanSetup
 
     public static uint[] LoadTexture(Gltf model, uint[] imageIds, uint[] samplerIds)
     {
-        if(model.Textures is null)  return [];
+        if (model.Textures is null) return [];
         if (_application.Textures.Count + model.Textures.Length >= _application.MaxTextures)
         {
             throw new Exception("Exceeding max texture count");
@@ -614,19 +629,29 @@ public static class VulkanSetup
 
     public static uint ImportNode(
         NodeWorld nodeWorld,
-        Gltf gltf,
+        Gltf model,
         int nodeIndex,
         uint parentId,
         uint? prevSiblingId,
         uint[] meshIds)
     {
-        var currentNode = gltf.Nodes[nodeIndex];
-        Log.Info($"Node Name: {parentId} -> {currentNode.Name} Matrix: {currentNode.Matrix}");
+        var currentNode = model.Nodes[nodeIndex];
+        //Log.Info($"Node Name: {parentId} -> {currentNode.Name} Matrix: {currentNode.Matrix}");
 
         var (node, nodeId) = nodeWorld.CreateNode();
         node.ParentId = parentId;
 
-        node.Transform = currentNode.Matrix;
+
+        if (currentNode.Matrix != float4x4.Identity)
+        {
+            node.Transform = currentNode.Matrix;
+        }
+        else
+        {
+            node.Translation = currentNode.Translation;
+            node.Rotation = currentNode.Rotation;
+            node.Scale = currentNode.Scale;
+        }
 
         if (currentNode.Mesh is int meshIndex)
         {
@@ -641,21 +666,21 @@ public static class VulkanSetup
         uint lastChildId = 0;
         if (currentNode.Children is not null)
         {
-            foreach (var childIndex in currentNode.Children)
+            foreach (var childIndex in currentNode.Children ?? [])
             {
                 lastChildId = ImportNode(
                     nodeWorld,
-                    gltf,
+                    model,
                     childIndex,
                     nodeId,
                     lastChildId,
                     meshIds);
             }
-        }
 
-        if (node.FirstChildId == 0)
-        {
-            node.FirstChildId = lastChildId;
+            if (node.FirstChildId == 0)
+            {
+                node.FirstChildId = lastChildId;
+            }
         }
 
         return nodeId;
@@ -682,6 +707,9 @@ public static class VulkanSetup
                 var primitive = mesh.Primitives[s];
                 newMesh.SubMeshes[s].MaterialId = materialIds[primitive.Material ?? 0];
                 newMesh.SubMeshes[s].VertexStart = _application.VertOffset;
+                var hasNormals = false;
+                var hasColours = false;
+
                 foreach (var attr in primitive.Attributes)
                 {
                     Log.Info("Key: " + attr.Key + ", Value: " + attr.Value);
@@ -708,6 +736,7 @@ public static class VulkanSetup
                             break;
                         }
                         WriteAttribute(loader, attr.Value, PrimitiveAttributes.Normal);
+                        hasNormals = true;
                     }
                     else if (attr.Key == "COLOR_0")
                     {
@@ -719,6 +748,7 @@ public static class VulkanSetup
                             break;
                         }
                         WriteAttribute(loader, attr.Value, PrimitiveAttributes.Color);
+                        hasColours = true;
                     }
                     else if (attr.Key == "TEXCOORD_0")
                     {
@@ -737,14 +767,14 @@ public static class VulkanSetup
                     }
                 }
 
-                _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
+                
 
                 if (primitive.Indices is not null && primitive.Indices != -1)
                 {
                     var primitiveIndex = (int)primitive.Indices;
                     var accessor = loader.GltfJson.Accessors[primitiveIndex];
                     var bufferView = loader.GltfJson.BufferViews[(int)accessor.BufferView];
-                    var buffer = loader.GltfJson.Buffers[bufferView.Buffer];
+                    //var buffer = loader.GltfJson.Buffers[bufferView.Buffer];
 
                     newMesh.SubMeshes[s].IndexStart = _application.IndexOffset;
                     newMesh.SubMeshes[s].IndexCount = accessor.Count;
@@ -755,7 +785,7 @@ public static class VulkanSetup
                         var start = bufferView.ByteOffset + accessor.ByteOffset;
                         for (var idx = 0; idx < accessor.Count; idx++)
                         {
-                            uint value = accessor.ComponentType switch
+                            var value = accessor.ComponentType switch
                             {
                                 Accessor.ComponentTypeEnum.UnsignedByte => bytes[start + idx],
                                 Accessor.ComponentTypeEnum.UnsignedShort => MemoryMarshal.Read<ushort>(bytes.Slice(start + idx * 2, 2)),
@@ -764,19 +794,6 @@ public static class VulkanSetup
                             };
                             _application.Indices[_application.IndexOffset + idx] = value;
                         }
-
-                        // if (accessor.ComponentType == Accessor.ComponentTypeEnum.UnsignedInt)
-                        // {
-                        //     //todo:revisit i doubt this works
-                        //     for (var idx = 0; idx < accessor.Count; ++idx)
-                        //     {
-                        //         //var elementOffset = bufferView.ByteOffset + accessor.ByteOffset;
-                        //         var component = MemoryMarshal.Read<uint>(bytes.Slice(idx, sizeof(uint)));
-                        //         //Log.Info($"Vertex {i}: {component.X}, {component.Y}, {component.Z}");
-                        //         _application.Indices[_application.IndexOffset + idx] = component;
-                        //     }
-                        // }
-
                     }
                     else
                     {
@@ -785,9 +802,61 @@ public static class VulkanSetup
 
                     _application.IndexOffset += newMesh.SubMeshes[s].IndexCount;
                 }
+                else
+                {
+                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
+                    newMesh.SubMeshes[s].IndexStart = _application.IndexOffset;
+                    newMesh.SubMeshes[s].IndexCount = vertexCount;
+                    Log.Warning("Model does not provide indices, generating them");
+                    if (_application.IndexOffset + vertexCount <= _application.Indices.Length)
+                    {
+                        for (uint idx = 0; idx < vertexCount; idx++)
+                        {
+                            _application.Indices[_application.IndexOffset + idx] = idx;
+                        }
+                    }
+                    else
+                    {
+                        Log.Error("Not enough space for indices");
+                    }
+                    _application.IndexOffset += newMesh.SubMeshes[s].IndexCount;
+
+                }
+
+                if (!hasNormals)
+                {
+                    Log.Warning("Model does not provide normals, generating them");
+                    // primitive.Attributes.TryGetValue("POSITION", out var position);
+                    // var accessor = loader.GltfJson.Accessors[position];
+                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
+                    var normals = new float3[vertexCount];
+                    for (int n = 0; n + 2 < vertexCount; n += 3)
+                    {
+
+                        //_application.VertOffset                  
+                        var normal = float3.NormalizeOrZero(float3.Cross(
+                            _application.Vertices[_application.VertOffset + n + 1].Position - _application.Vertices[_application.VertOffset + n].Position,
+                            _application.Vertices[_application.VertOffset + n + 2].Position - _application.Vertices[_application.VertOffset + n].Position));
+
+                        normals[n] = normals[n + 1] = normals[n + 2] = normal;
+
+                        _application.Vertices[_application.VertOffset + n].Normal = normal;
+                    }
+                }
+
+                if (!hasColours)
+                {
+                    Log.Warning("Model does not provide colours, generating them");
+                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
+                    for (uint c = 0; c < vertexCount; c++)
+                    {
+                       _application.Vertices[_application.VertOffset + c].Color = new float3(1, 1, 1);
+                    }
+                }
+                _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
             }
 
-            _application.Meshes.Add(newMesh);//todo: change so n number of meshes can be loaded
+            _application.Meshes.Add(newMesh);
             meshIds[i] = (uint)_application.Meshes.Count;
         }
 
@@ -1549,7 +1618,6 @@ public static class VulkanSetup
 
     public static unsafe void CreateDevice()
     {
-        //TODO: look at modern-vulkan project and redo
         if (_application.PhysicalDevice is null) return;
         var priority = 1.0f;
 
@@ -1588,8 +1656,6 @@ public static class VulkanSetup
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(
             deviceExtensions,
          _application.PhysicalDevice);
-
-        //var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true };
 
         var device = _application.PhysicalDevice.CreateDevice(
             new Device.CreateInfo
