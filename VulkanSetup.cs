@@ -268,8 +268,8 @@ public static class VulkanSetup
         var root = _application.NodeWorld.GetNode(_application.RootNodeId);
         //root.Rotation = floatQuat.CreateFromYawPitchRoll(90,0,10);
         var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
-        sub.Scale = new float3(0.05f,0.05f,0.05f);
-        sub.Translation = new float3(0,-2,0);
+        sub.Scale = new float3(0.05f, 0.05f, 0.05f);
+        sub.Translation = new float3(0, -2, 0);
         //root.setTranslation(glm::vec3(0, 1, 0));
 
         var vertexBufferStage = CreateBuffer(
@@ -482,8 +482,8 @@ public static class VulkanSetup
                    (uint)image.Width,
                    (uint)image.Height,
                    image.Channels);
-                   imageIds[i] = imageId;
-                   stagingBuffers[i] = stagingBuffer;
+                imageIds[i] = imageId;
+                stagingBuffers[i] = stagingBuffer;
             }
             else
             {
@@ -508,7 +508,7 @@ public static class VulkanSetup
         {
             //var image = images[i];
             var imagePath = Path.Combine(path, model.Images[i].Uri);
-            
+
             var loadedImage = Brutal.TextureApi.Stb.Loader
             .LoadFromFile(imagePath,
             new Brutal.TextureApi.Stb.Loader.LoadSettings
@@ -767,7 +767,7 @@ public static class VulkanSetup
                     }
                 }
 
-                
+
 
                 if (primitive.Indices is not null && primitive.Indices != -1)
                 {
@@ -841,6 +841,8 @@ public static class VulkanSetup
                         normals[n] = normals[n + 1] = normals[n + 2] = normal;
 
                         _application.Vertices[_application.VertOffset + n].Normal = normal;
+                        _application.Vertices[_application.VertOffset + n + 1].Normal = normal;
+                        _application.Vertices[_application.VertOffset + n + 2].Normal = normal;
                     }
                 }
 
@@ -850,7 +852,7 @@ public static class VulkanSetup
                     var vertexCount = newMesh.SubMeshes[s].VertexCount;
                     for (uint c = 0; c < vertexCount; c++)
                     {
-                       _application.Vertices[_application.VertOffset + c].Color = new float3(1, 1, 1);
+                        _application.Vertices[_application.VertOffset + c].Color = new float3(1, 1, 1);
                     }
                 }
                 _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
@@ -1540,7 +1542,7 @@ public static class VulkanSetup
                AppInfo = new VkApplicationInfo { ApiVersion = (int)_application.VulkanApiVersion },
                Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
                EnabledExtensions = instanceExtensions,
-               EnabledLayers = ["VK_LAYER_KHRONOS_validation"]
+               EnabledLayers = []//["VK_LAYER_KHRONOS_validation"]
            }
        );
     }
@@ -1569,6 +1571,8 @@ public static class VulkanSetup
                 continue;
             }
 
+
+
             var surfaceFormats = new VkSurfaceFormatKHR[candidate.GetSurfaceFormatsKHR_Count(_application.Surface)];
             candidate.GetSurfaceFormatsKHR_Write(_application.Surface, surfaceFormats);
 
@@ -1589,7 +1593,7 @@ public static class VulkanSetup
             if (formatSupported)
             {
                 _application.PhysicalDevice = candidate;
-                Log.Info($"Physical Device: {candidate.GetDeviceName()}");
+                //Log.Info($"Physical Device: {candidate.GetDeviceName()}");
                 return;
             }
 
@@ -1602,7 +1606,11 @@ public static class VulkanSetup
         if (_application.PhysicalDevice is null) return;
 
         var families = new VkQueueFamilyProperties2[_application.PhysicalDevice.GetQueueFamilyProperties2_Count()];
+
+        Array.Fill(families, new VkQueueFamilyProperties2{});
+
         _application.PhysicalDevice.GetQueueFamilyProperties2_Write(families);
+
         for (int i = 0; i < families.Length; i++)
         {
             if ((families[i].QueueFamilyProperties.QueueFlags & VkQueueFlags.GraphicsBit) != 0
