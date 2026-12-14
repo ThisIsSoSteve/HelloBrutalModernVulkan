@@ -1607,7 +1607,7 @@ public static class VulkanSetup
 
         var families = new VkQueueFamilyProperties2[_application.PhysicalDevice.GetQueueFamilyProperties2_Count()];
 
-        Array.Fill(families, new VkQueueFamilyProperties2{});
+        Array.Fill(families, new VkQueueFamilyProperties2 { });
 
         _application.PhysicalDevice.GetQueueFamilyProperties2_Write(families);
 
@@ -1628,6 +1628,25 @@ public static class VulkanSetup
     {
         if (_application.PhysicalDevice is null) return;
         var priority = 1.0f;
+        
+        var supportedFeatures14 = new VkPhysicalDeviceVulkan14Features { };
+        var supportedFeatures13 = new VkPhysicalDeviceVulkan13Features { Next = &supportedFeatures14 };
+        var supportedFeatures12 = new VkPhysicalDeviceVulkan12Features { Next = &supportedFeatures13 };
+        var supportedFeatures = new VkPhysicalDeviceFeatures2 { Next = &supportedFeatures12 };
+        _application.PhysicalDevice.GetFeatures2(ref supportedFeatures);
+
+        if (!supportedFeatures13.DynamicRendering || !supportedFeatures13.Synchronization2 ||
+            !supportedFeatures12.TimelineSemaphore || !supportedFeatures12.BufferDeviceAddress ||
+            !supportedFeatures12.ScalarBlockLayout || !supportedFeatures12.DescriptorIndexing ||
+            !supportedFeatures12.DescriptorBindingSampledImageUpdateAfterBind ||
+            !supportedFeatures12.DescriptorBindingPartiallyBound ||
+            !supportedFeatures12.RuntimeDescriptorArray ||
+            !supportedFeatures.Features.ShaderInt64 ||
+            !supportedFeatures.Features.MultiDrawIndirect)
+        {
+            Log.Error("Physical device doesn't meet the feature requirements");
+            throw new Exception("Physical device doesn't meet the feature requirements");
+        }
 
         var vulkan14Features = new VkPhysicalDeviceVulkan14Features { };
         var vulkan13Features = new VkPhysicalDeviceVulkan13Features
