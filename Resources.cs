@@ -9,7 +9,7 @@ public struct Vertex()
     public float3 Position = new(0);
     public float3 Color = new(1);
     public float3 Normal = new(0);
-    public float2 uv = new(0);
+    public float2 UV = new(0);
 }
 
 public struct Mesh()
@@ -129,14 +129,4 @@ public class NodeWorld
     {
         return nodes[(int)nodeId - 1];
     }
-
-
-}
-
-public enum PrimitiveAttributes
-{
-    Position,
-    Normal,
-    Color,
-    Texture
 }

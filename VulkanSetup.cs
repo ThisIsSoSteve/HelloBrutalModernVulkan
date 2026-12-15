@@ -1,7 +1,7 @@
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Brutal;
+using Brutal.Collections;
 using Brutal.GltfApi;
 using Brutal.Numerics;
 using Brutal.Pointers;
@@ -129,7 +129,6 @@ public class VulkanRenderProperties
     public VkSemaphore TimelineSemaphore { get; set; }
     public FrameResources[] FrameResources { get; } = new FrameResources[_maxFramesInFlight];
 
-
     //CPU Resources
     public List<Mesh> Meshes { get; set; } = [];
     public Vertex[] Vertices { get; set; } = [];
@@ -137,21 +136,17 @@ public class VulkanRenderProperties
     public int VertOffset { get; set; }
     public int IndexOffset { get; set; }
 
-    //queue related
-    //public int GfxQueueFamIdx { get; set; } = int.MaxValue;
-    //public VkQueue GfxQueue { get; set; }
-
     //GPU Resources
     public uint WhitePixelImageId { get; set; }
     public uint VertexBufferId { get; set; }
     public uint IndexBufferId { get; set; }
     public uint MaterialBufferId { get; set; }
 
-    public List<GPUImage> Images { get; set; } = [];
-    public List<VkSampler> Samplers { get; set; } = [];
-    public List<Texture> Textures { get; set; } = [];
-    public List<GPUBuffer> Buffers { get; set; } = [];
-    public List<Material> Materials { get; set; } = [];
+    public NativeList<GPUImage> Images { get; set; } = [];
+    public NativeList<VkSampler> Samplers { get; set; } = [];
+    public NativeList<Texture> Textures { get; set; } = [];
+    public NativeList<GPUBuffer> Buffers { get; set; } = [];
+    public NativeList<Material> Materials { get; set; } = [];
 
     //descriptors
     public VkDescriptorSetLayout GlobalDSLayout { get; set; }
@@ -168,13 +163,16 @@ public class VulkanRenderProperties
     public float CameraDistance = 10;
     public float CameraYaw = MathF.PI / 2f;
     public float CameraPitch = 0;
-
+    //debug
+    public bool ValidationEnabled { get; set; }
 }
 public static class VulkanSetup
 {
     private static readonly VulkanRenderProperties _application = new();
-    public static void Init(uint width = 640, uint height = 480)
+    public delegate ref TField VertexField<TField>(ref Vertex vertex) where TField : unmanaged;
+    public static void Init(uint width = 640, uint height = 480, bool enableVulkanValidationDebug = false)
     {
+        _application.ValidationEnabled = enableVulkanValidationDebug;
         _application.Width = width;
         _application.Height = height;
 
@@ -253,13 +251,6 @@ public static class VulkanSetup
                 SamplerId = whiteSamplerId
             }
         );
-
-        //todo: may need to remove later when i add the load materials function
-        // _application.Materials =
-        // [
-        //     new Material { BaseColour = new (1, 1, 1, 1), TextureIndex = 0 }
-        // ];
-
 
         LoadGltf("fox\\glTF\\Fox.gltf");
         //LoadGltf("box\\box.gltf");
@@ -675,12 +666,13 @@ public static class VulkanSetup
                     nodeId,
                     lastChildId,
                     meshIds);
+
+                if (node.FirstChildId == 0)
+                {
+                    node.FirstChildId = lastChildId;
+                }
             }
 
-            if (node.FirstChildId == 0)
-            {
-                node.FirstChildId = lastChildId;
-            }
         }
 
         return nodeId;
@@ -691,7 +683,7 @@ public static class VulkanSetup
         uint[] materialIds
     )
     {
-        var meshIds = new uint[loader.GltfJson.Meshes.Length];//new List<uint>(loader.GltfJson.Meshes.Length + 1);
+        var meshIds = new uint[loader.GltfJson.Meshes.Length];
         for (int i = 0; i < loader.GltfJson.Meshes.Length; i++)
         {
             var mesh = loader.GltfJson.Meshes[i];
@@ -707,72 +699,92 @@ public static class VulkanSetup
                 var primitive = mesh.Primitives[s];
                 newMesh.SubMeshes[s].MaterialId = materialIds[primitive.Material ?? 0];
                 newMesh.SubMeshes[s].VertexStart = _application.VertOffset;
-                var hasNormals = false;
-                var hasColours = false;
 
-                foreach (var attr in primitive.Attributes)
+                if (primitive.Attributes.TryGetValue("POSITION", out var position))
                 {
-                    Log.Info("Key: " + attr.Key + ", Value: " + attr.Value);
-                    if (attr.Key == "POSITION")
-                    {
-                        var accessorCount = loader.GltfJson.Accessors[attr.Value].Count;
-                        //Log.Info("accessorCount: " + accessorCount);
-                        Log.Info("total: " + (_application.VertOffset + accessorCount) + "/" + _application.Vertices.Length);
+                    var accessorCount = loader.GltfJson.Accessors[position].Count;
+                    Log.Info("total: " + (_application.VertOffset + accessorCount) + "/" + _application.Vertices.Length);
 
-                        if (!(_application.VertOffset + accessorCount <= _application.Vertices.Length))
-                        {
-                            Log.Error("Not enough space to load vertices");
-                            break;
-                        }
-                        newMesh.SubMeshes[s].VertexCount = accessorCount;
-                        WriteAttribute(loader, attr.Value, PrimitiveAttributes.Position);
-                    }
-                    else if (attr.Key == "NORMAL")
+                    if (!(_application.VertOffset + accessorCount <= _application.Vertices.Length))
                     {
-                        var accessor = loader.GltfJson.Accessors[attr.Value];
-                        if (!(accessor.Type == Accessor.TypeEnum.Vec3 && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
-                        {
-                            Log.Error("NORMALs are not the correct type");
-                            break;
-                        }
-                        WriteAttribute(loader, attr.Value, PrimitiveAttributes.Normal);
-                        hasNormals = true;
-                    }
-                    else if (attr.Key == "COLOR_0")
-                    {
-                        var accessor = loader.GltfJson.Accessors[attr.Value];
-                        if (!((accessor.Type == Accessor.TypeEnum.Vec3 || accessor.Type == Accessor.TypeEnum.Vec4)
-                            && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
-                        {
-                            Log.Error("COLOR_0 are not the correct type");
-                            break;
-                        }
-                        WriteAttribute(loader, attr.Value, PrimitiveAttributes.Color);
-                        hasColours = true;
-                    }
-                    else if (attr.Key == "TEXCOORD_0")
-                    {
-                        var accessor = loader.GltfJson.Accessors[attr.Value];
-                        if (!(accessor.Type == Accessor.TypeEnum.Vec2
-                            && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
-                        {
-                            Log.Error("TEXCOORD_0 are not the correct type");
-                            break;
-                        }
-                        WriteAttribute(loader, attr.Value, PrimitiveAttributes.Texture);
-                    }
-                    else
-                    {
+                        Log.Error("Not enough space to load vertices");
                         continue;
+                    }
+                    newMesh.SubMeshes[s].VertexCount = accessorCount;
+                    WriteAttribute(loader, position, static (ref v) => ref v.Position);
+                }
+                else
+                {
+                    Log.Error($"{mesh.Name}: no positions where found, unable to continue to loading model");
+                    continue;
+                }
+
+                if (primitive.Attributes.TryGetValue("NORMAL", out var normal))
+                {
+                    var accessor = loader.GltfJson.Accessors[normal];
+                    if (!(accessor.Type == Accessor.TypeEnum.Vec3 && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
+                    {
+                        Log.Error($"{mesh.Name}: NORMALs are not the correct type");
+                        continue;
+                    }
+                    WriteAttribute(loader, normal, static (ref v) => ref v.Normal);
+                }
+                else
+                {
+                    Log.Warning("Model does not provide normals, generating them");
+                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
+                    var normals = new float3[vertexCount];
+                    for (int n = 0; n + 2 < vertexCount; n += 3)
+                    {
+                        var generatedNormal = float3.NormalizeOrZero(float3.Cross(
+                            _application.Vertices[_application.VertOffset + n + 1].Position - _application.Vertices[_application.VertOffset + n].Position,
+                            _application.Vertices[_application.VertOffset + n + 2].Position - _application.Vertices[_application.VertOffset + n].Position));
+
+                        normals[n] = normals[n + 1] = normals[n + 2] = generatedNormal;
+                        _application.Vertices[_application.VertOffset + n].Normal = generatedNormal;
+                        _application.Vertices[_application.VertOffset + n + 1].Normal = generatedNormal;
+                        _application.Vertices[_application.VertOffset + n + 2].Normal = generatedNormal;
                     }
                 }
 
+                if (primitive.Attributes.TryGetValue("COLOR_0", out var colour))
+                {
+                    var accessor = loader.GltfJson.Accessors[colour];
+                    if (!((accessor.Type == Accessor.TypeEnum.Vec3 || accessor.Type == Accessor.TypeEnum.Vec4)
+                        && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
+                    {
+                        Log.Error($"{mesh.Name}: COLOR_0 are not the correct type");
+                        continue;
+                    }
+                    WriteAttribute(loader, colour, static (ref v) => ref v.Color);
+                }
+                else
+                {
+                    Log.Warning("Model does not provide colours, generating them");
+                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
+                    for (uint c = 0; c < vertexCount; c++)
+                    {
+                        _application.Vertices[_application.VertOffset + c].Color = new float3(1, 1, 1);
+                    }
+                }
 
+                if (primitive.Attributes.TryGetValue("TEXCOORD_0", out var texture))
+                {
+                    var accessor = loader.GltfJson.Accessors[texture];
+                    if (!(accessor.Type == Accessor.TypeEnum.Vec2
+                        && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
+                    {
+                        Log.Error($"{mesh.Name}: TEXCOORD_0 are not the correct type");
+                        continue;
+                    }
+                    WriteAttribute(loader, texture, static (ref v) => ref v.UV);
+                }
 
                 if (primitive.Indices is not null && primitive.Indices != -1)
                 {
                     var primitiveIndex = (int)primitive.Indices;
                     var accessor = loader.GltfJson.Accessors[primitiveIndex];
+                    if (accessor.BufferView is null) continue;
                     var bufferView = loader.GltfJson.BufferViews[(int)accessor.BufferView];
                     //var buffer = loader.GltfJson.Buffers[bufferView.Buffer];
 
@@ -820,44 +832,10 @@ public static class VulkanSetup
                         Log.Error("Not enough space for indices");
                     }
                     _application.IndexOffset += newMesh.SubMeshes[s].IndexCount;
-
                 }
 
-                if (!hasNormals)
-                {
-                    Log.Warning("Model does not provide normals, generating them");
-                    // primitive.Attributes.TryGetValue("POSITION", out var position);
-                    // var accessor = loader.GltfJson.Accessors[position];
-                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
-                    var normals = new float3[vertexCount];
-                    for (int n = 0; n + 2 < vertexCount; n += 3)
-                    {
-
-                        //_application.VertOffset                  
-                        var normal = float3.NormalizeOrZero(float3.Cross(
-                            _application.Vertices[_application.VertOffset + n + 1].Position - _application.Vertices[_application.VertOffset + n].Position,
-                            _application.Vertices[_application.VertOffset + n + 2].Position - _application.Vertices[_application.VertOffset + n].Position));
-
-                        normals[n] = normals[n + 1] = normals[n + 2] = normal;
-
-                        _application.Vertices[_application.VertOffset + n].Normal = normal;
-                        _application.Vertices[_application.VertOffset + n + 1].Normal = normal;
-                        _application.Vertices[_application.VertOffset + n + 2].Normal = normal;
-                    }
-                }
-
-                if (!hasColours)
-                {
-                    Log.Warning("Model does not provide colours, generating them");
-                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
-                    for (uint c = 0; c < vertexCount; c++)
-                    {
-                        _application.Vertices[_application.VertOffset + c].Color = new float3(1, 1, 1);
-                    }
-                }
                 _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
             }
-
             _application.Meshes.Add(newMesh);
             meshIds[i] = (uint)_application.Meshes.Count;
         }
@@ -944,53 +922,28 @@ public static class VulkanSetup
         return true;
     }
 
-
-    //todo:refactor to use generics (float3, float2) etc
-    public static unsafe void WriteAttribute(GltfLoader loader, int accessorIndex, PrimitiveAttributes primitiveAttributes)
+    public static void WriteAttribute<T>(GltfLoader loader, int accessorIndex, VertexField<T> field)
+    where T : unmanaged
     {
         var accessor = loader.GltfJson.Accessors[accessorIndex];
+        if (accessor.BufferView is null)
+        {
+            Log.Error("Accessor.BufferView is null");
+            return;
+        }
+
         var bufferView = loader.GltfJson.BufferViews[(int)accessor.BufferView];
-        //var buffer = loader.GltfJson.Buffers[bufferView.Buffer];
         var bufferOffset = bufferView.ByteOffset + accessor.ByteOffset;
-        var stride = bufferView.ByteStride ?? sizeof(float3); //!= 0 ? bufferView.ByteStride : sizeof(int);
+
+        var elementSize = Unsafe.SizeOf<T>();
+        var stride = bufferView.ByteStride ?? elementSize;
 
         var bytes = loader.GetOrLoadBuffer(bufferView.Buffer);
 
         for (var i = 0; i < accessor.Count; i++)
         {
-            var elementOffset = bufferOffset + i * stride;
-
-            //Log.Info($"Vertex {i}: {component.X}, {component.Y}, {component.Z}");
-
-            switch (primitiveAttributes)
-            {
-                case PrimitiveAttributes.Position:
-                    var positionComponent = MemoryMarshal.Read<float3>(bytes.Slice(elementOffset, sizeof(float3)));
-                    _application.Vertices[_application.VertOffset + i].Position = positionComponent;
-                    break;
-                case PrimitiveAttributes.Normal:
-                    var normalComponent = MemoryMarshal.Read<float3>(bytes.Slice(elementOffset, sizeof(float3)));
-                    _application.Vertices[_application.VertOffset + i].Normal = normalComponent;
-                    //Log.Info($"Normal {i}: {normalComponent}");
-                    break;
-                case PrimitiveAttributes.Color:
-                    var colorComponent = MemoryMarshal.Read<float3>(bytes.Slice(elementOffset, sizeof(float3)));
-                    _application.Vertices[_application.VertOffset + i].Color = colorComponent;
-                    //Log.Info($"Color {i}: {colorComponent}");
-                    break;
-                case PrimitiveAttributes.Texture:
-                    var float2Stride = bufferView.ByteStride ?? sizeof(float2);
-                    var float2ElementOffset = bufferOffset + i * float2Stride;
-                    var textureComponent = MemoryMarshal.Read<float2>(bytes.Slice(float2ElementOffset, sizeof(float2)));
-                    _application.Vertices[_application.VertOffset + i].uv = textureComponent;
-                    //Log.Info($"Texture {i}: {textureComponent}");
-                    break;
-                default:
-                    break;
-            }
-
-            //if(_application.Vertices[_application.VertOffset + i].Color == null)
-            // _application.Vertices[_application.VertOffset + i].Color = new float3(1, 1, 1); 
+            var element = MemoryMarshal.Read<T>(bytes.Slice(bufferOffset + i * stride, elementSize));
+            field(ref _application.Vertices[_application.VertOffset + i]) = element;
         }
     }
 
@@ -1011,7 +964,6 @@ public static class VulkanSetup
         var imageFormat = VkFormat.R8G8B8A8SRGB;
         var imageInfo = new VkImageCreateInfo()
         {
-
             ImageType = VkImageType._2D,
             Format = imageFormat,
             Extent = new VkExtent3D { Width = (int)width, Height = (int)height, Depth = 1 },
@@ -1154,36 +1106,6 @@ public static class VulkanSetup
 
     }
 
-    // public unsafe void MapCopyBufferData(GPUBuffer buffer, ByteSize64 bufferOffset, byte[] data, ByteSize64 byteSize)
-    // {
-    //     _application.VmaAllocator.MapMemory(buffer.Allocation);
-    // }
-
-    // public unsafe static void MapCopyBufferData<T>(GPUBuffer buffer, ByteSize64 bufferOffset, in T data) where T : unmanaged
-    // {
-    //     if (_application.VmaAllocator is null) return;
-
-    //     void* buffPtr = null;
-    //     if (_application.VmaAllocator.MapMemory(buffer.Allocation, &buffPtr) != VkResult.Success)
-    //     {
-    //         Log.Error("Unable to map buffer memory");
-    //         return;
-    //     }
-
-    //     try
-    //     {
-    //         byte* dstPtr = (byte*)buffPtr + bufferOffset.Value;
-    //         fixed (T* srcPtr = &data)
-    //         {
-    //             Buffer.MemoryCopy(srcPtr, dstPtr, sizeof(T), sizeof(T));
-    //         }
-    //     }
-    //     finally
-    //     {
-    //         _application.VmaAllocator.UnmapMemory(buffer.Allocation);
-    //     }
-    // }
-
     public static unsafe void MapCopyBufferData<T>(GPUBuffer buffer, ulong bufferOffset, ReadOnlySpan<T> data) where T : unmanaged
     {
 
@@ -1227,7 +1149,7 @@ public static class VulkanSetup
         for (int i = 0; i < _application.FrameResources.Length; i++)
         {
             ref var res = ref _application.FrameResources[i];
-            var indirectBuffByteSize = (ulong)_application.NodeWorld.maxNodes * 20;//sizeof(VkDrawIndexedIndirectCommand)
+            var indirectBuffByteSize = (ulong)_application.NodeWorld.maxNodes * (ulong)sizeof(VkDrawIndexedIndirectCommand);
             res.IndirectDrawBuffer = CreateBuffer(
                 VkBufferUsageFlags.IndirectBufferBit,
                 indirectBuffByteSize,
@@ -1423,6 +1345,8 @@ public static class VulkanSetup
         _application.Device?.Dispose();
         _application.Instance?.Dispose();
         _application.Window.Destroy();
+
+        Sdl.Init.Quit();
     }
 
     public unsafe static void Run()
@@ -1496,7 +1420,7 @@ public static class VulkanSetup
 
             Render();
         }
-        Sdl.Init.Quit();
+
     }
 
     public static void InitVulkan()
@@ -1536,13 +1460,20 @@ public static class VulkanSetup
             Log.Info($"Extension {extension}");
         }
 
+        var layers = new HashSet<string>();
+        if (VulkanHelpers.Validation.IsSupported)
+        {
+            VulkanHelpers.AddValidationLayers(layers);
+            VulkanHelpers.AddDebugExtensions(instanceExtensions);
+        }
+
         _application.Instance = Vulkan.CreateInstance(
            new Instance.CreateInfo
            {
                AppInfo = new VkApplicationInfo { ApiVersion = (int)_application.VulkanApiVersion },
                Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
                EnabledExtensions = instanceExtensions,
-               EnabledLayers = []//["VK_LAYER_KHRONOS_validation"]
+               EnabledLayers = layers //["VK_LAYER_KHRONOS_validation"]
            }
        );
     }
@@ -1571,8 +1502,6 @@ public static class VulkanSetup
                 continue;
             }
 
-
-
             var surfaceFormats = new VkSurfaceFormatKHR[candidate.GetSurfaceFormatsKHR_Count(_application.Surface)];
             candidate.GetSurfaceFormatsKHR_Write(_application.Surface, surfaceFormats);
 
@@ -1586,14 +1515,9 @@ public static class VulkanSetup
                 }
             }
 
-            // if (!formatSupported)
-            // {
-            //     throw new InvalidOperationException($"Requested swapchain format is not supported by the surface: {_application.SwapchainFormat}");
-            // }
             if (formatSupported)
             {
                 _application.PhysicalDevice = candidate;
-                //Log.Info($"Physical Device: {candidate.GetDeviceName()}");
                 return;
             }
 
@@ -1628,7 +1552,7 @@ public static class VulkanSetup
     {
         if (_application.PhysicalDevice is null) return;
         var priority = 1.0f;
-        
+
         var supportedFeatures14 = new VkPhysicalDeviceVulkan14Features { };
         var supportedFeatures13 = new VkPhysicalDeviceVulkan13Features { Next = &supportedFeatures14 };
         var supportedFeatures12 = new VkPhysicalDeviceVulkan12Features { Next = &supportedFeatures13 };
@@ -1712,7 +1636,6 @@ public static class VulkanSetup
         var shaderPath = Path.Combine(_application.ShadersFolder, filename);
         var shader = File.ReadAllBytes(shaderPath);
         Log.Info($"Compiling shader: {shaderPath}");
-
 
         using var compiler = ShaderC.CreateCompiler();
         using var compilerOptions = ShaderC.CreateCompilerOptions();
@@ -1833,7 +1756,6 @@ public static class VulkanSetup
         //create depth image
         var depthCreateInfo = new VkImageCreateInfo()
         {
-
             ImageType = VkImageType._2D,
             Format = _application.DepthFormat,
             Extent = new VkExtent3D((int)_application.SwapchainWidth, (int)_application.SwapchainHeight, 1),
@@ -1865,7 +1787,7 @@ public static class VulkanSetup
             throw new InvalidOperationException("Could not create depth image view");
         }
 
-        var subresourceRange = new VkImageSubresourceRange
+        var subResourceRange = new VkImageSubresourceRange
         {
             AspectMask = VkImageAspectFlags.DepthBit,
             LevelCount = 1,
@@ -1877,7 +1799,7 @@ public static class VulkanSetup
             Image = _application.DepthImage,
             ViewType = VkImageViewType._2D,
             Format = _application.DepthFormat,
-            SubresourceRange = subresourceRange
+            SubresourceRange = subResourceRange
         };
 
         _application.DepthImageView = _application.Device.CreateImageView(
@@ -1926,9 +1848,6 @@ public static class VulkanSetup
         {
 
         };
-
-        //new VertexInput(1, 2)
-        //.AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
 
         var depthStencilInfo = new VkPipelineDepthStencilStateCreateInfo
         {
@@ -2036,7 +1955,6 @@ public static class VulkanSetup
 
     public static void CreateCommandBuffers()
     {
-
         if (_application.Device is null) return;
 
         var poolInfo = new VkCommandPoolCreateInfo
@@ -2076,8 +1994,6 @@ public static class VulkanSetup
 
     public unsafe static void Render()
     {
-        //Log.Info($"SwapchainWidth: {_application.SwapchainWidth}, SwapchainHeight: {_application.SwapchainHeight}");
-
         if (_application.SwapchainWidth == 0 || _application.SwapchainHeight == 0)
             return;
 
@@ -2086,14 +2002,25 @@ public static class VulkanSetup
 
         if (_application.RequireSwapchainRecreate)
         {
+            var extent = _application.PhysicalDevice!
+                .GetSurfaceCapabilitiesKHR(_application.Surface).CurrentExtent;
+
+            if (extent.Width == 0 || extent.Height == 0) return; // minimised
+
+            if (extent.Width != -1)
+            {
+                _application.SwapchainWidth = (uint)extent.Width;
+                _application.SwapchainHeight = (uint)extent.Height;
+            }
+
             device.WaitIdle();
             DestroySwapchain();
             CreateSwapchain(_application.SwapchainWidth, _application.SwapchainHeight);
             _application.RequireSwapchainRecreate = false;
         }
 
-        var frameResIndex = _application.FrameIndex++ % (ulong)_application.MaxFramesInFlight;
-        var signalValue = _application.NextSignalValue++;
+        var frameResIndex = _application.FrameIndex % (ulong)_application.MaxFramesInFlight;
+        var signalValue = _application.NextSignalValue;
         var waitValue = signalValue - _application.MaxFramesInFlight;
 
         var timelineSemaphore = _application.TimelineSemaphore;
@@ -2112,25 +2039,31 @@ public static class VulkanSetup
         var swapchain = _application.Swapchain;
         var ImageAcquireSemaphore = _application.FrameResources[frameResIndex].ImageAcquiredSemaphore;
 
-        var acquireResult = device.AcquireNextImageKHR(
-            swapchain,
-            nint.MaxValue,
-            ImageAcquireSemaphore,
-            VkFence.NullHandle,
-            out var imageIndex);
+        int imageIndex;
+        try
+        {
+            var acquireResult = device.AcquireNextImageKHR(
+                swapchain,
+                nint.MaxValue,
+                ImageAcquireSemaphore,
+                VkFence.NullHandle,
+                out imageIndex);
 
-        if (acquireResult == VkResult.ErrorOutOfDateKHR)
+            if (acquireResult == VkResult.SuboptimalKHR)
+            {
+                _application.RequireSwapchainRecreate = true;
+            }
+        }
+        catch (VkResultError e) when (e.Result == VkResult.ErrorOutOfDateKHR)
         {
             _application.RequireSwapchainRecreate = true;
-            return;
+            return; // nothing submitted, so don't advance the counters
         }
-        else if (acquireResult == VkResult.SuboptimalKHR)
-        {
-            _application.RequireSwapchainRecreate = true;
-        }
+
+        _application.FrameIndex++;
+        _application.NextSignalValue++;
 
         // traverse entire scene and record MDI draw commands
-
         var camPosition = new float3(
             MathF.Cos(_application.CameraYaw) * MathF.Cos(_application.CameraPitch),
             MathF.Sin(_application.CameraPitch),
@@ -2150,11 +2083,6 @@ public static class VulkanSetup
 
         var matViewProj = matView * matProj;
 
-        // var cmdBeginInfo = new VkCommandBufferBeginInfo
-        // {
-        //   Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit  
-        // };
-
         _application.NodeRenderStack.Clear();
         var nodeId = _application.RootNodeId;
         while (nodeId > 0)
@@ -2170,7 +2098,7 @@ public static class VulkanSetup
             var (node, parentTransform) = _application.NodeRenderStack.Last();
             _application.NodeRenderStack.RemoveAt(_application.NodeRenderStack.Count - 1);
 
-            var matWorld = parentTransform * node.Transform;
+            var matWorld = node.Transform * parentTransform;
 
             if (node.MeshId > 0)
             {
@@ -2205,7 +2133,6 @@ public static class VulkanSetup
         }
 
         res.CommandBuffer.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
-        //new VkBeginCommandBuffer().Invoke(res.CommandBuffer,&cmdBeginInfo);
 
         // transition the color and depth images
         Span<VkImageMemoryBarrier2> layoutBarriers = [
@@ -2246,7 +2173,6 @@ public static class VulkanSetup
                 }
             }
         ];
-
 
         var depthInfo = new VkDependencyInfo
         {
@@ -2446,8 +2372,6 @@ public static class VulkanSetup
 
         var waitSemaphores = _application.RenderCompleteSemaphores[imageIndex];
 
-        //_application.Queue.PresentKHR
-
         var presentInfo = new VkPresentInfoKHR
         {
             WaitSemaphoreCount = 1,
@@ -2457,23 +2381,17 @@ public static class VulkanSetup
             ImageIndices = &imageIndex,
         };
 
-
-        // try
-        // {
-        var present = _application.Queue.PresentKHR(presentInfo);
-
-        if (present is VkResult.ErrorOutOfDateKHR or VkResult.SuboptimalKHR)
+        try
+        {
+            if (_application.Queue.PresentKHR(presentInfo) == VkResult.SuboptimalKHR)
+            {
+                _application.RequireSwapchainRecreate = true;
+            }
+        }
+        catch (VkResultError e) when (e.Result == VkResult.ErrorOutOfDateKHR)
         {
             _application.RequireSwapchainRecreate = true;
-            return;
         }
-        // }
-        // catch (System.Exception ex)
-        // {
-        //     Log.Error(ex);
-        //     _application.RequireSwapchainRecreate = true;
-        //     //throw;
-        // }
     }
     public static void DestroySwapchain()
     {

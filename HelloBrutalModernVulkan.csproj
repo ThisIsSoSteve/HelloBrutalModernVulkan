@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Ahwoo.BRUTAL.Collections" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.BRUTAL.Core" Version="2026.10.4" />
     <PackageReference Include="Ahwoo.BRUTAL.Gltf" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.BRUTAL.Memory" Version="2026.10.2" />
