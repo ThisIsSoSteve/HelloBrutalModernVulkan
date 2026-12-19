@@ -1,52 +1,49 @@
 # Hello Brutal Modern Vulkan
-https://github.com/ahwootech/BRUTAL/blob/main/samples/Demo/DemoVulkan.cs
-https://github.com/ahwootech/BRUTAL
+Based of Nicks the C++ Vulkan tutorials but implemented using C# and Brutal Framework.
 
-## Create new project
-```
-dotnet new console -n HelloBrutalModernVulkan
-cd /HelloBrutalModernVulkan
-code .
-```
+Still a work in progress
 
-## Add Brutal Packages
-```
-dotnet add package Ahwoo.Brutal.Vulkan
-dotnet add package Ahwoo.Brutal.Vulkan.Abstractions
-dotnet add package Ahwoo.Brutal.Vulkan.Vma
-dotnet add package Ahwoo.Brutal.ShaderC
-dotnet add package Ahwoo.Brutal.Core
-dotnet add package Ahwoo.Brutal.Memory
-dotnet add package Ahwoo.Brutal.Numerics
-dotnet add package Ahwoo.Brutal.Strings
+**Completed**: Display Triangle.    
+**Completed**: Rendering Scenes.    
+**Completed**: FPS Camera.  
+**Next** - Lighting.
 
-dotnet add package Ahwoo.Brutal.Glfw
-dotnet add package Ahwoo.Brutal.Sdl
 
-```
+
+- Brutal Framework: https://github.com/ahwootech/BRUTAL
+- modern-vulkan: https://github.com/nickenchev/modern-vulkan
+- constref playlist: https://youtube.com/playlist?list=PLe51gEr18GGithCIfyuh6B1oVkKISjpcw&si=xIb8NSsP6ytr0Y1a
+
 
 ## Run
 ```
 dotnet run
 ```
 
-## Tutorial  
-https://github.com/nickenchev/modern-vulkan
-https://github.com/nickenchev/modern-vulkan/tree/lesson_02
-https://www.howtovulkan.com/
+## Controls
+- ESC: release mouse and stop orbit/first mouse inputs
+- ESC: if the mouse if free then this will exit the program
+- MouseClick: inside the window will return you back to normal mouse controls
 
-## Example
-https://github.com/ardahamamcioglu/HelloBrutal
+### Camera
+- Tab: toggle camera orbit/first person (default orbit)
+
+#### Orbit Camera
+- Mouse = orbit around target
+- W: move towards target 
+- S: move away from target 
+- A: Orbit target left
+- D: Orbit target right
 
 
-## Download Sub Folder from GitHub
-https://downgit.github.io/#/home
+#### First Person Camera
+- Mouse = look around
+- W: move forwards (cameras direction if in fly mode)
+- S: move backwards (cameras direction if in fly mode)
+- A: strafe left
+- D: strafe right
+- ` toggle fly mode
+
 
 ## GLTF model samples
-https://github.com/KhronosGroupArchives/glTF-Sample-Models/tree/main/
-
-
-todo: look at Brutal.Vulkan.Abstractions to replace some of the call i do (DescriptorSetLayoutEx)
-https://github.com/ahwootech/BRUTAL/blob/main/samples/Hello/HelloVulkanAbstractions.cs
-
-todo: look at Brutal.Collections, NativeLists to replace list
+https://github.com/KhronosGroupArchives/glTF-Sample-Models/tree/main/2.0/Fox

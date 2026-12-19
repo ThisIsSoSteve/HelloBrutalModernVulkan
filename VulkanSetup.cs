@@ -172,6 +172,7 @@ public class VulkanRenderProperties
 
     // mouse related
     public float MouseSensitivity = 0.3f;
+    public bool MouseInWindow = true;
 
     //debug
     public bool ValidationEnabled { get; set; }
@@ -206,7 +207,7 @@ public static class VulkanSetup
     {
         if (_application.Device is null)
         {
-            throw new Exception("Load Data Device was null");
+            throw new InvalidOperationException("Load Data Device was null");
         }
 
         const int vertexBufferBytes = 64 * 1024 * 1024; //64MB vertex budget        
@@ -265,27 +266,23 @@ public static class VulkanSetup
         );
 
         LoadGltf("fox\\glTF\\Fox.gltf");
-        LoadGltf("cameraAndSubModelsTest\\cameraAndSubModel.gltf");
+        //LoadGltf("cameraAndSubModelsTest\\cameraAndSubModel.gltf");
         //LoadGltf("box\\box.gltf");
 
-
-        // scale root node
+        // scale fox
         var root = _application.NodeWorld.GetNode(_application.RootNodeId);
         //root.Rotation = floatQuat.CreateFromYawPitchRoll(90,0,10);
         var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
         sub.Scale = new float3(0.05f, 0.05f, 0.05f);
         sub.Translation = new float3(0, -2, 0);
 
-
         if (_application.Camera is null)
         {
             var (camNode, camNodeId) = _application.NodeWorld.CreateNode();
             _application.CameraNodeId = camNodeId;
-            //camNode.Translation = new float3(0, 1, 0);
             _application.Camera = new Camera
             {
                 Type = CameraType.Orbit,
-                //Distance = 100w
             };
         }
 
@@ -1160,12 +1157,9 @@ public static class VulkanSetup
 
         try
         {
-            byte* dstPtr = (byte*)buffPtr + bufferOffset;
-            long totalBytes = (long)data.Length * sizeof(T);
-
             fixed (T* srcPtr = data)
             {
-                System.Buffer.MemoryCopy(srcPtr, dstPtr, totalBytes, totalBytes);
+                System.Buffer.MemoryCopy(srcPtr, (byte*)buffPtr + bufferOffset, (long)data.Length * sizeof(T), (long)data.Length * sizeof(T));
             }
         }
         finally
@@ -1425,7 +1419,7 @@ public static class VulkanSetup
         Sdl.Init.Quit();
     }
 
-    public unsafe static void Run()
+    public static void Run()
     {
         if (_application.Camera is null)
         {
@@ -1448,11 +1442,6 @@ public static class VulkanSetup
                     _application.Running = false;
                     break;
                 }
-                else if (ev.type == SdlEventType.KeyDown && ev.key.scancode == SdlScancode.Escape)
-                {
-                    _application.Running = false;
-                    break;
-                }
                 else if (ev.type == SdlEventType.WindowResized || ev.type == SdlEventType.WindowMinimized)
                 {
                     //Log.Info("Run: SdlEventType.WindowResized");
@@ -1462,11 +1451,44 @@ public static class VulkanSetup
                     _application.RequireSwapchainRecreate = true;
                     break;
                 }
+                else if (ev.type == SdlEventType.KeyDown && ev.key.scancode == SdlScancode.Escape)
+                {
+                    //tap esc once to gain mouse control twice to exit
+                    if (Sdl.Mouse.GetWindowRelativeMouseMode(_application.Window))
+                    {
+                        Sdl.Mouse.SetWindowRelativeMouseMode(_application.Window, false);
+                        break;
+                    }
+                    _application.Running = false;
+                    break;
+                }
+                else if (ev.type == SdlEventType.WindowMouseLeave)
+                {
+                    _application.MouseInWindow = false;
+                    break;
+                }
+                else if (ev.type == SdlEventType.WindowMouseEnter)
+                {
+                    _application.MouseInWindow = true;
+                    break;
+                }
+                else if (ev.type == SdlEventType.MouseButtonUp && _application.MouseInWindow)
+                {
+                    if (!Sdl.Mouse.GetWindowRelativeMouseMode(_application.Window))
+                    {
+                        Sdl.Mouse.SetWindowRelativeMouseMode(_application.Window, true);
+                    }
+                    break;
+                }
                 else if (ev.type == SdlEventType.MouseMotion)
                 {
-                    _application.Camera.Yaw += float.DegreesToRadians(-ev.motion.xrel * _application.MouseSensitivity);
-                    _application.Camera.Pitch += float.DegreesToRadians(-ev.motion.yrel * _application.MouseSensitivity);
-                    _application.Camera.Pitch = float.Clamp(_application.Camera.Pitch, -(float.Pi / 2.0f) + 0.01f, (float.Pi / 2.0f) - 0.01f);
+                    if(Sdl.Mouse.GetWindowRelativeMouseMode(_application.Window))
+                    {
+                        _application.Camera.Yaw += float.DegreesToRadians(-ev.motion.xrel * _application.MouseSensitivity);
+                        _application.Camera.Pitch += float.DegreesToRadians(-ev.motion.yrel * _application.MouseSensitivity);
+                        _application.Camera.Pitch = float.Clamp(_application.Camera.Pitch, -(float.Pi / 2.0f) + 0.01f, (float.Pi / 2.0f) - 0.01f);
+                    }
+                    
                 }
                 else if (ev.type == SdlEventType.KeyUp)
                 {
@@ -1479,8 +1501,18 @@ public static class VulkanSetup
                         Log.Info("Fullscreen");
                         _application.Window.SetFullscreen(_application.Window.GetFlags().HasFlag(SdlWindowFlags.Fullscreen) ? false : true);
                     }
+                    else if(ev.key.scancode == SdlScancode.Tab)
+                    {
+                        if (_application.Camera.Type == CameraType.Orbit)
+                        {
+                            _application.Camera.Type = CameraType.FirstPerson;
+                        }
+                        else
+                        {
+                            _application.Camera.Type = CameraType.Orbit;
+                        }
+                    }
                 }
-                //Log.Info($"Run: SdlEventType = {ev.type}");
             }
 
             var keys = Sdl.Keyboard.GetKeyboardState();
@@ -1715,7 +1747,7 @@ public static class VulkanSetup
             !supportedFeatures.Features.MultiDrawIndirect)
         {
             Log.Error("Physical device doesn't meet the feature requirements");
-            throw new Exception("Physical device doesn't meet the feature requirements");
+            throw new InvalidOperationException("Physical device doesn't meet the feature requirements");
         }
 
         var vulkan14Features = new VkPhysicalDeviceVulkan14Features { };
