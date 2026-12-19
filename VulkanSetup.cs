@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Brutal;
@@ -160,9 +161,18 @@ public class VulkanRenderProperties
     public List<(Node, float4x4)> NodeRenderStack { get; set; }
 
     // camera related
-    public float CameraDistance = 10;
-    public float CameraYaw = MathF.PI / 2f;
-    public float CameraPitch = 0;
+    public uint CameraNodeId;
+    public Camera? Camera;
+    public float3 ForwardMoveDir;
+    public bool FlyMode;
+
+    public float4x4 MatrixView;
+    public float4x4 MatrixProjection;
+    public float4x4 ViewProjectionMatrix;
+
+    // mouse related
+    public float MouseSensitivity = 0.3f;
+
     //debug
     public bool ValidationEnabled { get; set; }
 }
@@ -183,6 +193,8 @@ public static class VulkanSetup
             (int)_application.Width,
             (int)_application.Height,
             SdlWindowFlags.Vulkan | SdlWindowFlags.Resizable);
+
+        Sdl.Mouse.SetWindowRelativeMouseMode(_application.Window, true);
 
         _application.NodeWorld = new NodeWorld(1024);
         _application.NodeRenderStack = new List<(Node, float4x4)>(128);
@@ -253,7 +265,9 @@ public static class VulkanSetup
         );
 
         LoadGltf("fox\\glTF\\Fox.gltf");
+        LoadGltf("cameraAndSubModelsTest\\cameraAndSubModel.gltf");
         //LoadGltf("box\\box.gltf");
+
 
         // scale root node
         var root = _application.NodeWorld.GetNode(_application.RootNodeId);
@@ -261,7 +275,20 @@ public static class VulkanSetup
         var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
         sub.Scale = new float3(0.05f, 0.05f, 0.05f);
         sub.Translation = new float3(0, -2, 0);
-        //root.setTranslation(glm::vec3(0, 1, 0));
+
+
+        if (_application.Camera is null)
+        {
+            var (camNode, camNodeId) = _application.NodeWorld.CreateNode();
+            _application.CameraNodeId = camNodeId;
+            //camNode.Translation = new float3(0, 1, 0);
+            _application.Camera = new Camera
+            {
+                Type = CameraType.Orbit,
+                //Distance = 100w
+            };
+        }
+
 
         var vertexBufferStage = CreateBuffer(
             VkBufferUsageFlags.TransferSrcBit,
@@ -417,14 +444,6 @@ public static class VulkanSetup
             }
 
         }
-
-        // Log.Info("gltf Scenes count " + gltf.Scenes.Length);
-        // Log.Info("gltf Nodes count " + gltf.Scenes[0].Nodes.Length);
-        // Log.Info("gltf Mesh name " + gltf.Meshes[0].Name);
-        // Log.Info("gltf Image name " + gltf.Images[0].Name);
-        // Log.Info("gltf Image count " + loader.LoadedImages.Length);
-        //Log.Info("gltf Image H:" + loader.LoadedImages[0]?.FaceCount + ", W:" + loader.LoadedImages[0]?.Width);
-
     }
 
     public static uint[] LoadMaterials(Gltf model, uint[] textureIds)
@@ -647,6 +666,23 @@ public static class VulkanSetup
         if (currentNode.Mesh is int meshIndex)
         {
             node.MeshId = meshIds[meshIndex];
+        }
+        else if (currentNode.Camera is int cameraIndex)
+        {
+            // TODO: Support multiple camera objects
+            var camera = model.Cameras[cameraIndex];
+            _application.Camera = new Camera
+            {
+                FovY = camera.Perspective.Yfov,
+                NearPlane = camera.Perspective.Znear,
+                FarPlane = camera.Perspective.Zfar ?? 1000.0f,
+                Forward = node.Rotation * new float3(0, 0, -1),
+                Right = node.Rotation * new float3(1, 0, 0),
+            };
+            _application.Camera.Up = float3.Cross(_application.Camera.Right, _application.Camera.Forward);
+            _application.Camera.Yaw = MathF.Atan2(-_application.Camera.Forward.X, -_application.Camera.Forward.Z);
+            _application.Camera.Pitch = MathF.Asin(_application.Camera.Forward.Y);
+            _application.CameraNodeId = nodeId;
         }
 
         if (prevSiblingId is not null && prevSiblingId > 0)
@@ -1189,6 +1225,46 @@ public static class VulkanSetup
         return true;
     }
 
+    public static void UpdateProjectionMatrix()
+    {
+        var aspectRatio = _application.SwapchainWidth / (float)_application.SwapchainHeight;
+        _application.MatrixProjection = float4x4.CreatePerspectiveFieldOfView(
+            MathF.PI / 4f,
+            aspectRatio,
+            0.01f,
+            1000.0f);
+    }
+
+    public static void UpdateViewMatrix()
+    {
+        var camNode = _application.NodeWorld.GetNode(_application.CameraNodeId);
+        if (_application.Camera.Type == CameraType.Orbit)
+        {
+            var camPosition = new float3(
+            MathF.Cos(_application.Camera.Yaw) * MathF.Cos(_application.Camera.Pitch),
+            MathF.Sin(_application.Camera.Pitch),
+            MathF.Sin(_application.Camera.Yaw) * MathF.Cos(_application.Camera.Pitch)
+            ) * _application.Camera.Distance;
+
+            camNode.Translation = camPosition;
+
+            _application.MatrixView = float4x4.CreateLookAt(
+                camPosition,
+                float3.Zero,
+                new float3(0f, 1f, 0f));
+        }
+        else if (_application.Camera.Type == CameraType.FirstPerson)
+        {
+            var camPosition = camNode.Translation;
+            var cameraQuat = camNode.Rotation;
+
+            _application.MatrixView = float4x4.CreateTranslation(-camPosition)
+          * float4x4.CreateFromQuaternion(floatQuat.Conjugate(cameraQuat));
+        }
+
+        _application.ViewProjectionMatrix = _application.MatrixView * _application.MatrixProjection;
+    }
+
     public static GPUBuffer CreateBuffer(VkBufferUsageFlags usage, ulong byteSize, bool mappable, VmaMemoryUsage memoryUsage)
     {
         if (_application.VmaAllocator is null || _application.Device is null)
@@ -1351,7 +1427,11 @@ public static class VulkanSetup
 
     public unsafe static void Run()
     {
-
+        if (_application.Camera is null)
+        {
+            throw new ArgumentNullException("No Camera was created!");
+        }
+        UpdateProjectionMatrix();
         var prevTime = Sdl.PInvoke.GetTicks();
         while (_application.Running)
         {
@@ -1378,46 +1458,112 @@ public static class VulkanSetup
                     //Log.Info("Run: SdlEventType.WindowResized");
                     _application.SwapchainWidth = ev.window.data1 < 0 ? 0 : (uint)ev.window.data1;
                     _application.SwapchainHeight = ev.window.data2 < 0 ? 0 : (uint)ev.window.data2;
+                    UpdateProjectionMatrix();
                     _application.RequireSwapchainRecreate = true;
                     break;
+                }
+                else if (ev.type == SdlEventType.MouseMotion)
+                {
+                    _application.Camera.Yaw += float.DegreesToRadians(-ev.motion.xrel * _application.MouseSensitivity);
+                    _application.Camera.Pitch += float.DegreesToRadians(-ev.motion.yrel * _application.MouseSensitivity);
+                    _application.Camera.Pitch = float.Clamp(_application.Camera.Pitch, -(float.Pi / 2.0f) + 0.01f, (float.Pi / 2.0f) - 0.01f);
+                }
+                else if (ev.type == SdlEventType.KeyUp)
+                {
+                    if (ev.key.scancode == SdlScancode.Grave)
+                    {
+                        _application.FlyMode = !_application.FlyMode;
+                    }
+                    else if (ev.key.scancode == SdlScancode.F11)
+                    {
+                        Log.Info("Fullscreen");
+                        _application.Window.SetFullscreen(_application.Window.GetFlags().HasFlag(SdlWindowFlags.Fullscreen) ? false : true);
+                    }
                 }
                 //Log.Info($"Run: SdlEventType = {ev.type}");
             }
 
             var keys = Sdl.Keyboard.GetKeyboardState();
 
-            var speed = 2.0f;
-            var epsilon = 1.0f;
+            var speed = 3.0f;
+            var epsilon = 0.01f;
             var pitchLimit = (MathF.PI / 2) - epsilon;
+            var cameraQuat = floatQuat.CreateFromYawPitchRoll(
+                _application.Camera.Yaw,
+                _application.Camera.Pitch,
+                0.0f);
+            var cameraNode = _application.NodeWorld.GetNode(_application.CameraNodeId);
+            cameraNode.Rotation = cameraQuat;
 
-            if (keys[(int)SdlScancode.A])
+            if (_application.Camera.Type == CameraType.Orbit)
             {
-                _application.CameraYaw += speed * deltaTime;
+                if (keys[(int)SdlScancode.W])
+                {
+                    _application.Camera.Distance -= (speed + 5) * deltaTime;
+                    _application.Camera.Distance = MathF.Max(_application.Camera.Distance, epsilon);
+                }
+                if (keys[(int)SdlScancode.S])
+                {
+                    _application.Camera.Distance += (speed + 5) * deltaTime;
+                }
+                if (keys[(int)SdlScancode.A])
+                {
+                    _application.Camera.Yaw += speed * deltaTime;
+                }
+                if (keys[(int)SdlScancode.D])
+                {
+                    _application.Camera.Yaw -= speed * deltaTime;
+                }
+                if (keys[(int)SdlScancode.Up])
+                {
+                    _application.Camera.Pitch += speed * deltaTime;
+                    _application.Camera.Pitch = Math.Clamp(_application.Camera.Pitch, -pitchLimit, pitchLimit);
+                }
+                if (keys[(int)SdlScancode.Down])
+                {
+                    _application.Camera.Pitch -= speed * deltaTime;
+                    _application.Camera.Pitch = Math.Clamp(_application.Camera.Pitch, -pitchLimit, pitchLimit);
+                }
             }
-            if (keys[(int)SdlScancode.D])
+            else if (_application.Camera.Type == CameraType.FirstPerson)
             {
-                _application.CameraYaw -= speed * deltaTime;
-            }
-            if (keys[(int)SdlScancode.W])
-            {
-                _application.CameraDistance -= (speed + 5) * deltaTime;
-                _application.CameraDistance = MathF.Max(_application.CameraDistance, epsilon);
-            }
-            if (keys[(int)SdlScancode.S])
-            {
-                _application.CameraDistance += (speed + 5) * deltaTime;
-            }
-            if (keys[(int)SdlScancode.Up])
-            {
-                _application.CameraPitch += speed * deltaTime;
-                _application.CameraPitch = Math.Clamp(_application.CameraPitch, -pitchLimit, pitchLimit);
-            }
-            if (keys[(int)SdlScancode.Down])
-            {
-                _application.CameraPitch -= speed * deltaTime;
-                _application.CameraPitch = Math.Clamp(_application.CameraPitch, -pitchLimit, pitchLimit);
-            }
+                var translation = cameraNode.Translation;
+                _application.Camera.Right = cameraQuat * new float3(1, 0, 0); // X basis vector
+                _application.Camera.Up = cameraQuat * new float3(0, 1, 0); // Y basis vector
+                _application.Camera.Forward = cameraQuat * new float3(0, 0, -1); // -Z basis vector
 
+                if (_application.FlyMode)
+                {
+                    _application.ForwardMoveDir = _application.Camera.Forward;
+                }
+                else
+                {
+                    _application.ForwardMoveDir = -new float3(
+                        MathF.Sin(_application.Camera.Yaw),
+                        0.0f,
+                        MathF.Cos(_application.Camera.Yaw));
+                }
+
+                if (keys[(int)SdlScancode.A])
+                {
+                    translation -= _application.Camera.Right * speed * deltaTime;
+                }
+                if (keys[(int)SdlScancode.D])
+                {
+                    translation += _application.Camera.Right * speed * deltaTime;
+                }
+                if (keys[(int)SdlScancode.W])
+                {
+                    translation += _application.ForwardMoveDir * speed * deltaTime;
+                }
+                if (keys[(int)SdlScancode.S])
+                {
+                    translation -= _application.ForwardMoveDir * speed * deltaTime;
+                }
+                cameraNode.Translation = translation;
+
+            }
+            UpdateViewMatrix();
             Render();
         }
 
@@ -2064,24 +2210,24 @@ public static class VulkanSetup
         _application.NextSignalValue++;
 
         // traverse entire scene and record MDI draw commands
-        var camPosition = new float3(
-            MathF.Cos(_application.CameraYaw) * MathF.Cos(_application.CameraPitch),
-            MathF.Sin(_application.CameraPitch),
-            MathF.Sin(_application.CameraYaw) * MathF.Cos(_application.CameraPitch)
-            ) * _application.CameraDistance;
+        // var camPosition = new float3(
+        //     MathF.Cos(_application.CameraYaw) * MathF.Cos(_application.CameraPitch),
+        //     MathF.Sin(_application.CameraPitch),
+        //     MathF.Sin(_application.CameraYaw) * MathF.Cos(_application.CameraPitch)
+        //     ) * _application.CameraDistance;
 
-        var aspectRatio = _application.SwapchainWidth / (float)_application.SwapchainHeight;
-        var matView = float4x4.CreateLookAt(
-            camPosition,
-            float3.Zero,
-            new float3(0f, 1f, 0f));
-        var matProj = float4x4.CreatePerspectiveFieldOfView(
-            MathF.PI / 4f,
-            aspectRatio,
-            0.01f,
-            1000.0f);
+        // //var aspectRatio = _application.SwapchainWidth / (float)_application.SwapchainHeight;
+        // var matView = float4x4.CreateLookAt(
+        //     camPosition,
+        //     float3.Zero,
+        //     new float3(0f, 1f, 0f));
+        // var matProj = float4x4.CreatePerspectiveFieldOfView(
+        //     MathF.PI / 4f,
+        //     aspectRatio,
+        //     0.01f,
+        //     1000.0f);
 
-        var matViewProj = matView * matProj;
+        // var matViewProj = matView * matProj;
 
         _application.NodeRenderStack.Clear();
         var nodeId = _application.RootNodeId;
@@ -2116,7 +2262,7 @@ public static class VulkanSetup
 
                     res.RenderItemPtr[drawIndex] = new RenderItem()
                     {
-                        WVP = matWorld * matViewProj,
+                        WVP = matWorld * _application.ViewProjectionMatrix,
                         WorldMatrix = matWorld,
                         materialIndex = subMesh.MaterialId - 1
                     };

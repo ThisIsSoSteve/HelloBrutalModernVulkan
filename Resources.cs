@@ -130,3 +130,27 @@ public class NodeWorld
         return nodes[(int)nodeId - 1];
     }
 }
+
+public enum CameraType
+{
+    Orbit,
+    FirstPerson
+}
+
+public class Camera
+{
+    public CameraType Type = CameraType.FirstPerson;
+    public float FovY = 65.0f;
+    public float NearPlane = 0.01f;
+    public float FarPlane = 1000.0f;
+    public float3 Forward = new(0,0,-1);
+    public float3 Right = new(1,0,0);
+    public float3 Up = new(0,1,0);
+    public float Distance = 10;
+    public float Yaw = 0;
+    public float Pitch = 0;
+
+    public Camera()
+    {
+    }
+}
