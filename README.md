@@ -1,7 +1,7 @@
 # Hello Brutal Modern Vulkan
 Based of Nicks the C++ Vulkan tutorials but implemented using C# and Brutal Framework.
 
-![screenshot](screenshot.png)
+![screenshot](Screenshot.png)
 
 Still a work in progress
 
