@@ -1,4 +1,3 @@
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Brutal;
@@ -14,6 +13,7 @@ using Brutal.TextureApi;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
+using CommunityToolkit.HighPerformance;
 using static Brutal.GltfApi.Sampler;
 using static Brutal.Logging.DefaultCategory;
 
@@ -24,6 +24,11 @@ public struct FrameConstants
     public ulong vertexBufferAddress;
     public ulong materialBufferAddress;
     public ulong renderItemsAddress;
+    public ulong lightsBufferAddress;
+    public float3 camPosition;
+    public uint numDirLights;
+    public uint numPointLights;
+    public uint numSpotLights;
 }
 
 public struct GPUImage
@@ -42,14 +47,15 @@ public struct GPUBuffer
 
 public unsafe struct FrameResources
 {
-    public VkCommandPool CommandPool { get; set; }
-    public CommandBuffer CommandBuffer { get; set; }
-    public VkSemaphore ImageAcquiredSemaphore { get; set; }
-    public VkDescriptorSet DescriptorSet { get; set; }
-    public GPUBuffer IndirectDrawBuffer { get; set; }
-    public GPUBuffer RenderItemBuffer { get; set; }
+    public VkCommandPool CommandPool;
+    public CommandBuffer CommandBuffer;
+    public VkSemaphore ImageAcquiredSemaphore;
+    public VkDescriptorSet DescriptorSet;
+    public GPUBuffer IndirectDrawBuffer;
+    public GPUBuffer RenderItemBuffer;
     public VkDrawIndexedIndirectCommand* IndirectDrawPtr;
     public RenderItem* RenderItemPtr;
+    public GPUBuffer LightBuffer;
 }
 
 public struct RenderItem
@@ -59,22 +65,6 @@ public struct RenderItem
     public uint materialIndex;
 }
 
-public struct Material
-{
-    public Material()
-    {
-    }
-
-    public float4 BaseColour = new(1, 1, 1, 1);
-    public uint TextureIndex;
-}
-
-public struct Texture
-{
-    public uint ImageId { get; set; }
-    public uint SamplerId { get; set; }
-};
-
 public class VulkanRenderProperties
 {
     public uint VulkanApiVersion { get; } = (uint)VulkanHelpers.Api.VERSION_1_4;
@@ -83,6 +73,7 @@ public class VulkanRenderProperties
     public nint MaxFramesInFlight { get; } = _maxFramesInFlight;
     public VkFormat SwapchainFormat { get; } = VkFormat.B8G8R8A8SRGB;
     public VkFormat DepthFormat { get; } = VkFormat.D32SFloat;
+    public int MaxLights = 32;
     public string ShadersFolder { get; } = "shaders";
     public string ModelsFolder { get; } = "models";
 
@@ -93,6 +84,7 @@ public class VulkanRenderProperties
     public bool Running { get; set; } = true;
     public ulong FrameIndex { get; set; }
     public nint NextSignalValue { get; set; } = _maxFramesInFlight + 1;
+    public float GlobalTime { get; set; }
 
     public Instance? Instance { get; set; }
     public PhysicalDevice? PhysicalDevice { get; set; }
@@ -171,8 +163,23 @@ public class VulkanRenderProperties
     public float4x4 ViewProjectionMatrix;
 
     // mouse related
-    public float MouseSensitivity = 0.3f;
+    public float MouseSensitivity = 0.2f;
+    public float MouseAlpha = 0.2f;
+    public float2 SmoothedMouseRel = new();
     public bool MouseInWindow = true;
+
+    //lights
+    public List<Light> Lights = [];
+    public List<Light> LightsSorted = [];
+    public uint NumberOfDirectionalLights;
+    public uint NumberOfPointLights;
+    public uint NumberOfSpotLights;
+
+    //gameplay related
+    public uint FlashLightId;
+    public uint RedLightId;
+    public uint BlueLightId;
+    public float4 BackgroundColour = new float4(0.3f, 0.3f, 1f, 1f);
 
     //debug
     public bool ValidationEnabled { get; set; }
@@ -224,18 +231,18 @@ public static class VulkanSetup
             Width = 1,
             Height = 1,
             Channels = 4,
-            Data = BitConverter.GetBytes(0xFFFFFFFF)//RGBA
+            Usage = ImageUsage.SRGB,
+            Data = BitConverter.GetBytes(0xFFFFFFFF),//RGBA
+            GpuImageId = NextGPUImage(),
+            SourcePath = "Fallback Image"
         };
 
         var whiteImgCmdBuff = StartTransientCommandBuffer();
-        var (whiteImageId, whiteStagingBuffer) = CreateImage(
+        var whiteStagingBuffer = CreateImage(
             whiteImgCmdBuff,
-            whitePixel.Data,
-            (uint)whitePixel.Width,
-            (uint)whitePixel.Height,
-            4);
+            whitePixel);
 
-        _application.WhitePixelImageId = whiteImageId;
+        _application.WhitePixelImageId = whitePixel.GpuImageId;
         SubmitTransientCommandBuffer(whiteImgCmdBuff);
         _application.VmaAllocator?.DestroyBuffer(
             whiteStagingBuffer.Buffer,
@@ -265,16 +272,19 @@ public static class VulkanSetup
             }
         );
 
-        LoadGltf("fox\\glTF\\Fox.gltf");
+        LoadGltf("modular-demo\\modular-demo.gltf");
+        _application.BackgroundColour = new float4(.004f, 0.004f, 0.008f, 1f);
         //LoadGltf("cameraAndSubModelsTest\\cameraAndSubModel.gltf");
         //LoadGltf("box\\box.gltf");
 
-        // scale fox
-        var root = _application.NodeWorld.GetNode(_application.RootNodeId);
-        //root.Rotation = floatQuat.CreateFromYawPitchRoll(90,0,10);
-        var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
-        sub.Scale = new float3(0.05f, 0.05f, 0.05f);
-        sub.Translation = new float3(0, -2, 0);
+        // //fox
+        // LoadGltf("fox\\glTF\\Fox.gltf");
+        // // scale fox
+        // var root = _application.NodeWorld.GetNode(_application.RootNodeId);
+        // //root.Rotation = floatQuat.CreateFromYawPitchRoll(90,0,10);
+        // var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
+        // sub.Scale = new float3(0.05f, 0.05f, 0.05f);
+        // sub.Translation = new float3(0, -2, 0);
 
         if (_application.Camera is null)
         {
@@ -286,6 +296,35 @@ public static class VulkanSetup
             };
         }
 
+        if (_application.Lights.Count == 0)
+        {
+            _application.Lights.AddRange(
+                new Light
+                {
+                    Type = LightType.Directional,
+                    Direction = new float3(0.439f, 0.627f, -0.643f),
+                    Colour = new float3(1.0f, 0.96f, 0.92f),
+                    Intensity = 2.5f
+                },
+                new Light
+                {
+                    Type = LightType.Directional,
+                    Direction = new float3(-0.664f, 0.664f, -0.342f),
+                    Colour = new float3(0.85f, 0.9f, 1.0f),
+                    Intensity = 0.8f
+                },
+                new Light
+                {
+                    Type = LightType.Directional,
+                    Direction = new float3(-0.383f, -0.663f, -0.643f),
+                    Colour = new float3(1.0f),
+                    Intensity = 1.5f
+                }
+            );
+            _application.NumberOfDirectionalLights += (uint)_application.Lights.Count;
+            //todo:change to create nodes
+            _application.NodeWorld.GetNode(_application.RootNodeId).LightId = (uint)_application.Lights.Count;
+        }
 
         var vertexBufferStage = CreateBuffer(
             VkBufferUsageFlags.TransferSrcBit,
@@ -372,14 +411,22 @@ public static class VulkanSetup
 
     public unsafe static void UpdateTextureDescriptors()
     {
+        // create combined image & sampler descriptor writes for all textures
         var imageDescriptors = new VkDescriptorImageInfo[_application.Textures.Count];
         for (int i = 0; i < _application.Textures.Count; i++)
         {
             var texture = _application.Textures[i];
+            var gpuImg = _application.Images[(int)texture.ImageId - 1];
+            if (gpuImg.Image.IsNull() && gpuImg.ImageView.IsNull())
+            {
+                Log.Warning("Invalid GPU Image Handles");
+                //continue;
+            }
+
             imageDescriptors[i] = new VkDescriptorImageInfo
             {
                 Sampler = _application.Samplers[(int)texture.SamplerId - 1],
-                ImageView = _application.Images[(int)texture.ImageId - 1].ImageView,
+                ImageView = gpuImg.ImageView,
                 ImageLayout = VkImageLayout.ShaderReadOnlyOptimal
             };
         }
@@ -405,17 +452,18 @@ public static class VulkanSetup
 
         var model = loader.GltfJson;
 
-        var imageDir = Path.GetDirectoryName(modelPath);
-        //Log.Info("modelPath: " +imageDir);
-
-        var images = LoadImages(model, imageDir); // load images into RAM
-        var imageIds = UploadImage(images); // load images into VRAM 
-
         var samplerIds = LoadSamplers(model);
-        var textureIds = LoadTexture(model, imageIds, samplerIds);
-        //Log.Info($"Number of Textures {_application.Textures.Count}");
-        var materialIds = LoadMaterials(model, textureIds);
+        var imageCount = model.Images is null ? 0 : model.Images.Length;
+        var images = new Image[imageCount];
+        //Array.Fill(images, new Image());
+        var materialIds = LoadMaterials(model, samplerIds, ref images);
+
+        var imageDir = Path.GetDirectoryName(modelPath);
+        LoadImages(model, ref images, imageDir); // load images into RAM
+        UploadImages(ref images); // load images into VRAM 
+
         var meshIds = LoadMeshes(loader, materialIds);
+        var lightIds = LoadLights(loader);
 
         Log.Info($"VertOffset: {_application.VertOffset}");
         Log.Info($"IndexOffset: {_application.IndexOffset}");
@@ -428,7 +476,8 @@ public static class VulkanSetup
                 nodeIndex,
                 0,
                 _application.LastRootNodeId,
-                meshIds);
+                meshIds,
+                lightIds);
 
             if (_application.RootNodeId == 0)
             {
@@ -439,11 +488,10 @@ public static class VulkanSetup
             {
                 _application.LastRootNodeId = nodeId;
             }
-
         }
     }
 
-    public static uint[] LoadMaterials(Gltf model, uint[] textureIds)
+    public static uint[] LoadMaterials(Gltf model, uint[] samplerIds, ref Image[] images)
     {
         if (model.Materials is null)
         {
@@ -454,47 +502,98 @@ public static class VulkanSetup
         for (int i = 0; i < materialIds.Length; i++)
         {
             var mat = model.Materials[i];
-            _application.Materials.Add(
-                new Material
-                {
-                    BaseColour = new float4(
-                        mat.PbrMetallicRoughness.BaseColorFactor[0],
-                        mat.PbrMetallicRoughness.BaseColorFactor[1],
-                        mat.PbrMetallicRoughness.BaseColorFactor[2],
-                        mat.PbrMetallicRoughness.BaseColorFactor[3]),
-                    TextureIndex = mat.PbrMetallicRoughness.BaseColorTexture is not null ?
-                            textureIds[mat.PbrMetallicRoughness.BaseColorTexture.Index] - 1 : 0
-                }
-            );
+
+            var newMaterial = new Material
+            {
+                BaseColour = new float4(
+                     mat.PbrMetallicRoughness.BaseColorFactor[0],
+                     mat.PbrMetallicRoughness.BaseColorFactor[1],
+                     mat.PbrMetallicRoughness.BaseColorFactor[2],
+                     mat.PbrMetallicRoughness.BaseColorFactor[3]),
+                Roughness = mat.PbrMetallicRoughness.RoughnessFactor
+                // BaseColourTextureIndex = mat.PbrMetallicRoughness.BaseColorTexture is not null ?
+                //          textureIds[mat.PbrMetallicRoughness.BaseColorTexture.Index] - 1 : 0
+            };
+
+            if (mat.PbrMetallicRoughness.BaseColorTexture?.Index is not null)
+            {
+                var tex = model.Textures[mat.PbrMetallicRoughness.BaseColorTexture.Index];
+                newMaterial.BaseColourTextureIndex = ProcessTexture(
+                    ref images,
+                    samplerIds,
+                    tex,
+                    ImageUsage.SRGB);
+            }
+
+            if (mat.PbrMetallicRoughness.MetallicRoughnessTexture is not null)
+            {
+                var tex = model.Textures[mat.PbrMetallicRoughness.MetallicRoughnessTexture.Index];
+                newMaterial.MetallicRoughnessTextureIndex = ProcessTexture(
+                    ref images,
+                    samplerIds,
+                    tex,
+                    ImageUsage.NonColour);
+            }
+
+            _application.Materials.Add(newMaterial);
             materialIds[i] = (uint)_application.Materials.Count;
         }
 
         return materialIds;
     }
 
-    public static uint[] UploadImage(Image[] images)
+    public static uint ProcessTexture(ref Image[] images, uint[] samplerIds, Brutal.GltfApi.Texture texture, ImageUsage imageUsage)
+    {
+        if (_application.Textures.Count >= _application.MaxTextures)
+        {
+            Log.Error("Exceeding max texture count");
+        }
+        var index = (int)texture.Source;
+
+        //var img = images[(int)texture.Source];
+        if (images[index].GpuImageId == 0)
+        {
+            images[index].Usage = imageUsage;
+            images[index].GpuImageId = NextGPUImage();
+        }
+        else if (images[index].Usage != imageUsage)
+        {
+            Log.Warning("*** WARN: Multi image usage is unsupported\n");
+        }
+
+        var textureIndex = (uint)_application.Textures.Count;
+        Log.Info(texture.Name);
+        _application.Textures.Add(
+                new Texture
+                {
+                    //Name = texture.Name,
+                    ImageId = images[index].GpuImageId,
+                    SamplerId = samplerIds[texture.Sampler.Value]
+                }
+            );
+        return textureIndex;
+
+    }
+
+    public static uint NextGPUImage()
+    {
+        _application.Images.Add(new GPUImage());
+        return (uint)_application.Images.Count;
+    }
+
+    public static void UploadImages(ref Image[] images)
     {
         var commandBuffer = StartTransientCommandBuffer();
         var stagingBuffers = new GPUBuffer[images.Length];
 
-        var imageIds = new uint[images.Length];
         for (int i = 0; i < images.Length; i++)
         {
-            var image = images[i];
-            if (image.Data is not null)
+            if (images[i].Data is not null && images[i].Usage != ImageUsage.Unknown)
             {
-                var (imageId, stagingBuffer) = CreateImage(
+                var stagingBuffer = CreateImage(
                    commandBuffer,
-                   image.Data,
-                   (uint)image.Width,
-                   (uint)image.Height,
-                   image.Channels);
-                imageIds[i] = imageId;
+                   images[i]);
                 stagingBuffers[i] = stagingBuffer;
-            }
-            else
-            {
-                imageIds[i] = _application.WhitePixelImageId; // fallback to white pixel texture
             }
         }
 
@@ -503,70 +602,72 @@ public static class VulkanSetup
         {
             _application.VmaAllocator?.DestroyBuffer(stagingBuffers[i].Buffer, stagingBuffers[i].Allocation);
         }
-
-        return imageIds;
     }
 
-    public static Image[] LoadImages(Gltf model, string path)
+    public static void LoadImages(Gltf model, ref Image[] images, string path)
     {
-        var images = new Image[model.Images?.Length ?? 0];
+        var imageCount = model.Images?.Length ?? 0;
 
-        for (int i = 0; i < images.Length; i++)
+        for (int i = 0; i < imageCount; i++)
         {
-            //var image = images[i];
-            var imagePath = Path.Combine(path, model.Images[i].Uri);
-
-            var loadedImage = Brutal.TextureApi.Stb.Loader
-            .LoadFromFile(imagePath,
-            new Brutal.TextureApi.Stb.Loader.LoadSettings
+            if (images[i].Usage != ImageUsage.Unknown)
             {
-                ForceChannels = 4,
-                ForceDataType = Brutal.StbApi.Stb.DataType._8Bit
-            });
-            images[i].Data = loadedImage.Data.ToArray();
-            images[i].Width = loadedImage.Width;
-            images[i].Height = loadedImage.Height;
-            images[i].Channels = loadedImage.Channels;
-
-            if (images[i].Data is null)
-            {
-                Log.Error("Failed to load image: " + imagePath);
-            }
-            Log.Info(imagePath);
-            Log.Info(images[i].Data.Length.ToString());
-            Log.Info(images[i].Height.ToString());
-            Log.Info(images[i].Width.ToString());
-        }
-
-        return images;
-    }
-
-    public static uint[] LoadTexture(Gltf model, uint[] imageIds, uint[] samplerIds)
-    {
-        if (model.Textures is null) return [];
-        if (_application.Textures.Count + model.Textures.Length >= _application.MaxTextures)
-        {
-            throw new Exception("Exceeding max texture count");
-        }
-        var textureIds = new uint[model.Textures.Length];
-
-        for (int i = 0; i < model.Textures.Length; i++)
-        {
-            var tex = model.Textures[i];
-            if (tex is null) continue;
-
-            _application.Textures.Add(
-                new Texture
+                var imagePath = Path.Combine(path, model.Images[i].Uri);
+                var loadedImage = Brutal.TextureApi.Stb.Loader
+                .LoadFromFile(imagePath,
+                new Brutal.TextureApi.Stb.Loader.LoadSettings
                 {
-                    ImageId = imageIds[tex.Source.Value],
-                    SamplerId = samplerIds[tex.Sampler.Value]
-                }
-            );
-            textureIds[i] = (uint)_application.Textures.Count;
-        }
+                    ForceChannels = 4,
+                    ForceDataType = Brutal.StbApi.Stb.DataType._8Bit
+                });
+                images[i].Data = loadedImage.Data.ToArray();
+                images[i].Width = loadedImage.Width;
+                images[i].Height = loadedImage.Height;
+                images[i].Channels = loadedImage.Channels;
 
-        return textureIds;
+                if (images[i].Data is null)
+                {
+                    Log.Error("Failed to load image: " + imagePath);
+                }
+                Log.Info(imagePath);
+                Log.Info(images[i].Data.Length.ToString());
+                Log.Info(images[i].Height.ToString());
+                Log.Info(images[i].Width.ToString());
+            }
+            else
+            {
+                Log.Info($"Skipping image {i}/{imageCount}: {model.Images[i].Uri}");
+            }
+
+        }
     }
+
+    // public static uint[] LoadTexture(Gltf model, uint[] imageIds, uint[] samplerIds)
+    // {
+    //     if (model.Textures is null) return [];
+    //     if (_application.Textures.Count + model.Textures.Length >= _application.MaxTextures)
+    //     {
+    //         throw new Exception("Exceeding max texture count");
+    //     }
+    //     var textureIds = new uint[model.Textures.Length];
+
+    //     for (int i = 0; i < model.Textures.Length; i++)
+    //     {
+    //         var tex = model.Textures[i];
+    //         if (tex is null) continue;
+
+    //         _application.Textures.Add(
+    //             new Texture
+    //             {
+    //                 ImageId = imageIds[tex.Source.Value],
+    //                 SamplerId = samplerIds[tex.Sampler.Value]
+    //             }
+    //         );
+    //         textureIds[i] = (uint)_application.Textures.Count;
+    //     }
+
+    //     return textureIds;
+    // }
 
     public static uint[] LoadSamplers(Gltf model)
     {
@@ -634,18 +735,41 @@ public static class VulkanSetup
         return samplerIds;
     }
 
+    //used only for a specific demo gltf file
+    public static void OnNodeImported(Node node, uint nodeId)
+    {
+        if (node.Name == "Flashlight")
+        {
+            _application.FlashLightId = nodeId;
+        }
+        else if (node.Name == "RedLight")
+        {
+            _application.RedLightId = nodeId;
+        }
+        else if (node.Name == "BlueLight")
+        {
+            _application.BlueLightId = nodeId;
+            var lightNode = _application.NodeWorld.GetNode(nodeId);
+            var light = _application.Lights[(int)lightNode.LightId - 1];
+            light.Range = 5.0f;
+            _application.Lights[(int)lightNode.LightId - 1] = light;
+        }
+    }
+
     public static uint ImportNode(
         NodeWorld nodeWorld,
         Gltf model,
         int nodeIndex,
         uint parentId,
         uint? prevSiblingId,
-        uint[] meshIds)
+        uint[] meshIds,
+        uint[] lightIds)
     {
         var currentNode = model.Nodes[nodeIndex];
         //Log.Info($"Node Name: {parentId} -> {currentNode.Name} Matrix: {currentNode.Matrix}");
 
         var (node, nodeId) = nodeWorld.CreateNode();
+        node.Name = currentNode.Name;
         node.ParentId = parentId;
 
 
@@ -681,6 +805,10 @@ public static class VulkanSetup
             _application.Camera.Pitch = MathF.Asin(_application.Camera.Forward.Y);
             _application.CameraNodeId = nodeId;
         }
+        else if (currentNode.LightIndex is not null)
+        {
+            node.LightId = lightIds[(int)currentNode.LightIndex];
+        }
 
         if (prevSiblingId is not null && prevSiblingId > 0)
         {
@@ -688,25 +816,26 @@ public static class VulkanSetup
         }
 
         uint lastChildId = 0;
-        if (currentNode.Children is not null)
+        // if (currentNode.Children is not null)
+        // {
+        foreach (var childIndex in currentNode.Children ?? [])
         {
-            foreach (var childIndex in currentNode.Children ?? [])
+            lastChildId = ImportNode(
+                nodeWorld,
+                model,
+                childIndex,
+                nodeId,
+                lastChildId,
+                meshIds,
+                lightIds);
+
+            if (node.FirstChildId == 0)
             {
-                lastChildId = ImportNode(
-                    nodeWorld,
-                    model,
-                    childIndex,
-                    nodeId,
-                    lastChildId,
-                    meshIds);
-
-                if (node.FirstChildId == 0)
-                {
-                    node.FirstChildId = lastChildId;
-                }
+                node.FirstChildId = lastChildId;
             }
-
         }
+        //}
+        OnNodeImported(node, nodeId);
 
         return nodeId;
     }
@@ -876,6 +1005,51 @@ public static class VulkanSetup
         return meshIds;
     }
 
+    public static uint[] LoadLights(GltfLoader loader)
+    {
+        var lightCount = loader.GltfJson.LightData?.Lights.Length ?? 0;
+        var lightIds = new uint[lightCount];
+        _application.Lights.Capacity = _application.Lights.Count + lightCount;
+        _application.LightsSorted.Capacity = _application.Lights.Count + lightCount;
+
+        for (int i = 0; i < lightIds.Length; i++)
+        {
+            var light = loader.GltfJson.LightData?.Lights[i];
+            if (light is null) continue;
+
+            Light newLight = new();
+
+            if (light.Type == "directional")
+            {
+                _application.NumberOfDirectionalLights++;
+                newLight.Type = LightType.Directional;
+            }
+            else if (light.Type == "point")
+            {
+                _application.NumberOfPointLights++;
+                newLight.Type = LightType.Point;
+            }
+            else if (light.Type == "spot")
+            {
+                _application.NumberOfSpotLights++;
+                newLight.Type = LightType.Spot;
+                newLight.InnerConeAngle = light.Spot.InnerConeAngle;
+                newLight.OuterConeAngle = light.Spot.OuterConeAngle;
+            }
+
+            for (int ci = 0; ci < light.Color.Length; ci++)
+            {
+                newLight.Colour[ci] = light.Color[ci];
+            }
+
+            newLight.Intensity = light.Intensity;
+
+            _application.Lights.Add(newLight);
+            lightIds[i] = (uint)_application.Lights.Count;
+        }
+        return lightIds;
+    }
+
     public unsafe static bool CreateDescriptorSets()
     {
         if (_application.Device is null)
@@ -980,26 +1154,27 @@ public static class VulkanSetup
         }
     }
 
-    public unsafe static (uint, GPUBuffer) CreateImage(
+    public unsafe static GPUBuffer CreateImage(
         CommandBuffer commandBuffer,
-        byte[] imageData,
-        uint width,
-        uint height,
-        int channels)
+        Image image)
     {
 
         if (_application.VmaAllocator is null || _application.Device is null)
         {
             Log.Error("Device or Vma Allocator is null");
-            return (0, new GPUBuffer());
+            return new GPUBuffer();
+        }
+        if (image.Usage == ImageUsage.Unknown)
+        {
+            Log.Warning("*** WARN: Unknown image usage detected\n");
         }
 
-        var imageFormat = VkFormat.R8G8B8A8SRGB;
+        var imageFormat = image.Usage == ImageUsage.SRGB ? VkFormat.R8G8B8A8SRGB : VkFormat.R8G8B8A8UNorm;
         var imageInfo = new VkImageCreateInfo()
         {
             ImageType = VkImageType._2D,
             Format = imageFormat,
-            Extent = new VkExtent3D { Width = (int)width, Height = (int)height, Depth = 1 },
+            Extent = new VkExtent3D { Width = image.Width, Height = image.Height, Depth = 1 },
             MipLevels = 1,
             ArrayLayers = 1,
             Samples = VkSampleCountFlags._1Bit,
@@ -1013,20 +1188,20 @@ public static class VulkanSetup
             Usage = VmaMemoryUsage.Auto
         };
 
-        GPUImage gpuImage = new();
+        //var gpuImage =  _application.Images[(int)image.GpuImageId - 1];
 
         var result = _application.VmaAllocator?.CreateImage(
             imageInfo,
             allocationCreateInfo,
-            out gpuImage.Image,
-            out gpuImage.Allocation,
+            out _application.Images[(int)image.GpuImageId - 1].Image,
+            out _application.Images[(int)image.GpuImageId - 1].Allocation,
             out _
         );
 
         if (result != VkResult.Success)
         {
             Log.Error("Error creating image");
-            return (0, new GPUBuffer());
+            return new GPUBuffer();
         }
 
         var colorRange = new VkImageSubresourceRange
@@ -1037,10 +1212,10 @@ public static class VulkanSetup
         };
 
 
-        gpuImage.ImageView = _application.Device.CreateImageView(
+        _application.Images[(int)image.GpuImageId - 1].ImageView = _application.Device.CreateImageView(
             new VkImageViewCreateInfo
             {
-                Image = gpuImage.Image,
+                Image = _application.Images[(int)image.GpuImageId - 1].Image,
                 ViewType = VkImageViewType._2D,
                 Format = imageFormat,
                 SubresourceRange = colorRange,
@@ -1056,7 +1231,7 @@ public static class VulkanSetup
             DstAccessMask = VkAccessFlags2.TransferWriteBit,
             OldLayout = VkImageLayout.Undefined,
             NewLayout = VkImageLayout.TransferDstOptimal,
-            Image = gpuImage.Image,
+            Image = _application.Images[(int)image.GpuImageId - 1].Image,
             SubresourceRange = new VkImageSubresourceRange
             {
                 AspectMask = VkImageAspectFlags.ColorBit,
@@ -1075,14 +1250,14 @@ public static class VulkanSetup
 
         commandBuffer.PipelineBarrier2(transferDepInfo);
 
-        var byteSize = (ulong)(width * height * channels);
+        var byteSize = (ulong)(image.Width * image.Height * image.Channels);
         var stageBuffer = CreateBuffer(
             VkBufferUsageFlags.TransferSrcBit,
             byteSize,
             true,
             VmaMemoryUsage.AutoPreferHost);
 
-        MapCopyBufferData(stageBuffer, 0, imageData.AsSpan());
+        MapCopyBufferData(stageBuffer, 0, image.Data);
 
         Span<VkBufferImageCopy> buffImageCopy = [ new VkBufferImageCopy
         {
@@ -1094,15 +1269,15 @@ public static class VulkanSetup
             },
             ImageExtent =
             {
-                Width = (int)width,
-                Height = (int)height,
+                Width = image.Width,
+                Height = image.Height,
                 Depth = 1
             }
         }];
 
         commandBuffer.CopyBufferToImage(
             stageBuffer.Buffer,
-            gpuImage.Image,
+            _application.Images[(int)image.GpuImageId - 1].Image,
             VkImageLayout.TransferDstOptimal,
             buffImageCopy);
 
@@ -1115,7 +1290,7 @@ public static class VulkanSetup
             DstAccessMask = VkAccessFlags2.ShaderReadBit,
             OldLayout = VkImageLayout.TransferDstOptimal,
             NewLayout = VkImageLayout.ShaderReadOnlyOptimal,
-            Image = gpuImage.Image,
+            Image = _application.Images[(int)image.GpuImageId - 1].Image,
             SubresourceRange = new VkImageSubresourceRange
             {
                 AspectMask = VkImageAspectFlags.ColorBit,
@@ -1133,10 +1308,8 @@ public static class VulkanSetup
         };
 
         commandBuffer.PipelineBarrier2(shaderReadDepInfo);
-        _application.Images.Add(gpuImage);
-        var imageId = (uint)_application.Images.Count;
-        return (imageId, stageBuffer);
 
+        return stageBuffer;
     }
 
     public static unsafe void MapCopyBufferData<T>(GPUBuffer buffer, ulong bufferOffset, ReadOnlySpan<T> data) where T : unmanaged
@@ -1219,6 +1392,19 @@ public static class VulkanSetup
         return true;
     }
 
+    public unsafe static void CreateResourceBuffers()
+    {
+        for (int i = 0; i < _application.FrameResources.Length; i++)
+        {
+            var lightBuffSize = (ulong)_application.MaxLights * (ulong)sizeof(Light);
+            _application.FrameResources[i].LightBuffer = CreateBuffer(
+                VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.ShaderDeviceAddressBit,
+                lightBuffSize,
+                true,
+              VmaMemoryUsage.Auto);
+        }
+    }
+
     public static void UpdateProjectionMatrix()
     {
         var aspectRatio = _application.SwapchainWidth / (float)_application.SwapchainHeight;
@@ -1257,6 +1443,48 @@ public static class VulkanSetup
         }
 
         _application.ViewProjectionMatrix = _application.MatrixView * _application.MatrixProjection;
+    }
+
+    public static void UpdateLights()
+    {
+        if (_application.RedLightId != 0)
+        {
+            var redLight = _application.NodeWorld.GetNode(_application.RedLightId);
+            var light = _application.Lights[(int)redLight.LightId - 1];
+
+            var waveA = MathF.Sin(_application.GlobalTime * 0.95f);
+            var waveC = MathF.Sin(_application.GlobalTime * 4.21f);
+
+            var modulatedTime = (_application.GlobalTime * 15.13f) + (waveC * 15.0f);
+            var waveB = MathF.Sin(modulatedTime);
+
+            if (waveA < -0.80f)
+            {
+                light.IntensityFactor = 0.0f;
+            }
+            else if (waveA < -0.25)
+            {
+                light.IntensityFactor = (waveB > 0.1f) ? 0.5f : 0.1f;
+            }
+            else
+            {
+                light.IntensityFactor = 1.0f;
+            }
+
+            _application.Lights[(int)redLight.LightId - 1] = light;
+        }
+        if (_application.BlueLightId != 0)
+        {
+            var blueLight = _application.NodeWorld.GetNode(_application.BlueLightId);
+            var light = _application.Lights[(int)blueLight.LightId - 1];
+
+            var monitorSlowRoll = MathF.Sin(_application.GlobalTime * 1.75f);  // Cycles gently every ~3.5 seconds
+            var phosphorMicroHum = MathF.Sin(_application.GlobalTime * 47.11f); // Tiny high-frequency voltage chatter
+            var wave = (monitorSlowRoll * 0.08f) + (phosphorMicroHum * 0.04f);
+
+            light.IntensityFactor = 0.92f + wave;
+            _application.Lights[(int)blueLight.LightId - 1] = light;
+        }
     }
 
     public static GPUBuffer CreateBuffer(VkBufferUsageFlags usage, ulong byteSize, bool mappable, VmaMemoryUsage memoryUsage)
@@ -1394,6 +1622,8 @@ public static class VulkanSetup
             _application.Device?.DestroyBuffer(_application.FrameResources[i].RenderItemBuffer.Buffer, null);
             _application.VmaAllocator?.FreeMemory(_application.FrameResources[i].RenderItemBuffer.Allocation);
 
+            _application.Device?.DestroyBuffer(_application.FrameResources[i].LightBuffer.Buffer, null);
+            _application.VmaAllocator?.FreeMemory(_application.FrameResources[i].LightBuffer.Allocation);
         }
         //one-time use command buffer pool
         _application.Device?.DestroyCommandPool(_application.CommandPool, null);
@@ -1431,6 +1661,7 @@ public static class VulkanSetup
         {
             var nowTime = Sdl.PInvoke.GetTicks();
             var deltaTime = (nowTime - prevTime) / 1000.0f;
+            _application.GlobalTime += deltaTime;
             prevTime = nowTime;
             //Log.Info($"DeltaTime: {deltaTime}");
 
@@ -1478,17 +1709,16 @@ public static class VulkanSetup
                     {
                         Sdl.Mouse.SetWindowRelativeMouseMode(_application.Window, true);
                     }
-                    break;
                 }
                 else if (ev.type == SdlEventType.MouseMotion)
                 {
-                    if(Sdl.Mouse.GetWindowRelativeMouseMode(_application.Window))
+                    if (Sdl.Mouse.GetWindowRelativeMouseMode(_application.Window))
                     {
                         _application.Camera.Yaw += float.DegreesToRadians(-ev.motion.xrel * _application.MouseSensitivity);
                         _application.Camera.Pitch += float.DegreesToRadians(-ev.motion.yrel * _application.MouseSensitivity);
                         _application.Camera.Pitch = float.Clamp(_application.Camera.Pitch, -(float.Pi / 2.0f) + 0.01f, (float.Pi / 2.0f) - 0.01f);
                     }
-                    
+
                 }
                 else if (ev.type == SdlEventType.KeyUp)
                 {
@@ -1496,12 +1726,22 @@ public static class VulkanSetup
                     {
                         _application.FlyMode = !_application.FlyMode;
                     }
-                    else if (ev.key.scancode == SdlScancode.F11)
+                    else if(ev.key.scancode == SdlScancode.F2)
                     {
-                        Log.Info("Fullscreen");
-                        _application.Window.SetFullscreen(_application.Window.GetFlags().HasFlag(SdlWindowFlags.Fullscreen) ? false : true);
+                        Log.Warning("Reloading Shaders and Pipelines");
+                        var oldVertShader = _application.VertShader;
+                        var oldFragShader = _application.FragmentShader;
+
+                        _application.Device.WaitIdle();
+                        _application.Device.DestroyPipelineLayout(_application.PipelineLayout, null);
+                        _application.Device.DestroyPipeline(_application.Pipeline, null);
+
+                        _application.Device.DestroyShaderModule(oldVertShader, null);
+                        _application.Device.DestroyShaderModule(oldFragShader, null);
+
+                        CreateGraphicsPipeline();
                     }
-                    else if(ev.key.scancode == SdlScancode.Tab)
+                    else if (ev.key.scancode == SdlScancode.F7)
                     {
                         if (_application.Camera.Type == CameraType.Orbit)
                         {
@@ -1510,6 +1750,31 @@ public static class VulkanSetup
                         else
                         {
                             _application.Camera.Type = CameraType.Orbit;
+                        }
+                    }
+                    else if (ev.key.scancode == SdlScancode.F11)
+                    {
+                        _application.Window.SetFullscreen(_application.Window.GetFlags().HasFlag(SdlWindowFlags.Fullscreen) ? false : true);
+                    }
+                    else if(ev.key.scancode == SdlScancode.F)
+                    {
+                        if(_application.FlashLightId != 0)
+                        {
+                            var flashlightNode = _application.NodeWorld.GetNode(_application.FlashLightId);
+                            var light = _application.Lights[(int)flashlightNode.LightId -1];
+
+                            if(light.Type == LightType.Spot)
+                            {
+                                if(light.Intensity == 0)
+                                {
+                                    light.Intensity = 24341.59713074696f;
+                                }
+                                else
+                                {
+                                    light.Intensity = 0;
+                                }
+                                _application.Lights[(int)flashlightNode.LightId -1] = light;
+                            } 
                         }
                     }
                 }
@@ -1595,6 +1860,7 @@ public static class VulkanSetup
                 cameraNode.Translation = translation;
 
             }
+            UpdateLights();
             UpdateViewMatrix();
             Render();
         }
@@ -1624,6 +1890,8 @@ public static class VulkanSetup
             Log.Error("Couldn't create buffers for indirect-drawing");
             return;
         }
+        CreateResourceBuffers();
+
     }
 
     public static void CreateInstance()
@@ -1786,7 +2054,7 @@ public static class VulkanSetup
             deviceExtensions,
          _application.PhysicalDevice);
 
-        var device = _application.PhysicalDevice.CreateDevice(
+        _application.Device = _application.PhysicalDevice.CreateDevice(
             new Device.CreateInfo
             {
                 Extensions = deviceExtensions,
@@ -1802,14 +2070,18 @@ public static class VulkanSetup
             }
         );
 
-        _application.Device = device;
-
         _application.Queue = _application.Device.GetQueue(
             (int)_application.QueueFamilyIndex,
             0);
     }
 
-    public unsafe static VkShaderModule CreateShaderModule(Device device, string filename, ShaderKind shaderKind)
+    public static void CreateShaders()
+    {
+        _application.VertShader = CreateShaderModule("shader.vert", ShaderKind.VertexShader);
+        _application.FragmentShader = CreateShaderModule("shader.frag", ShaderKind.FragmentShader);
+    }
+
+    public unsafe static VkShaderModule CreateShaderModule(string filename, ShaderKind shaderKind)
     {
         var shaderPath = Path.Combine(_application.ShadersFolder, filename);
         var shader = File.ReadAllBytes(shaderPath);
@@ -1835,7 +2107,7 @@ public static class VulkanSetup
 
         //todo save bytes first time and load precompiled shader next time
         return ShaderModuleExtensions.FromSpirv(
-            device,
+            _application.Device,
             new ReadOnlySpan<byte>(result.GetBytes(), (int)(ByteSize)result.GetLength()),
             null
         );
@@ -2003,8 +2275,7 @@ public static class VulkanSetup
             null
         );
 
-        _application.VertShader = CreateShaderModule(_application.Device, "shader.vert", ShaderKind.VertexShader);
-        _application.FragmentShader = CreateShaderModule(_application.Device, "shader.frag", ShaderKind.FragmentShader);
+        CreateShaders();
 
         var shaderStages = new ShaderStages(
             _application.Device,
@@ -2241,26 +2512,6 @@ public static class VulkanSetup
         _application.FrameIndex++;
         _application.NextSignalValue++;
 
-        // traverse entire scene and record MDI draw commands
-        // var camPosition = new float3(
-        //     MathF.Cos(_application.CameraYaw) * MathF.Cos(_application.CameraPitch),
-        //     MathF.Sin(_application.CameraPitch),
-        //     MathF.Sin(_application.CameraYaw) * MathF.Cos(_application.CameraPitch)
-        //     ) * _application.CameraDistance;
-
-        // //var aspectRatio = _application.SwapchainWidth / (float)_application.SwapchainHeight;
-        // var matView = float4x4.CreateLookAt(
-        //     camPosition,
-        //     float3.Zero,
-        //     new float3(0f, 1f, 0f));
-        // var matProj = float4x4.CreatePerspectiveFieldOfView(
-        //     MathF.PI / 4f,
-        //     aspectRatio,
-        //     0.01f,
-        //     1000.0f);
-
-        // var matViewProj = matView * matProj;
-
         _application.NodeRenderStack.Clear();
         var nodeId = _application.RootNodeId;
         while (nodeId > 0)
@@ -2278,7 +2529,7 @@ public static class VulkanSetup
 
             var matWorld = node.Transform * parentTransform;
 
-            if (node.MeshId > 0)
+            if (node.MeshId != 0)
             {
                 var mesh = _application.Meshes[(int)node.MeshId - 1];
                 foreach (var subMesh in mesh.SubMeshes)
@@ -2301,6 +2552,19 @@ public static class VulkanSetup
                     drawIndex++;
                 }
             }
+            else if (node.LightId != 0)
+            {
+                float4x4.Decompose(matWorld, out _, out var rotation, out var position);
+
+                var light = _application.Lights[(int)node.LightId - 1];
+                light.Position = position;
+                if(light.Type == LightType.Spot || light.Type == LightType.Directional)
+                {
+                    light.Direction = float3.NormalizeOrZero(rotation * new float3(0, 0, -1));    
+                }
+                _application.Lights[(int)node.LightId - 1] = light;
+            }
+
             var childNodeId = node.FirstChildId;
             while (childNodeId > 0)
             {
@@ -2369,7 +2633,7 @@ public static class VulkanSetup
             StoreOp = VkAttachmentStoreOp.Store,
             ClearValue = new VkClearValue
             {
-                Color = new VkClearColorValue { Float32 = new float4(0.3f, 0.3f, 1f, 1f) },
+                Color = new VkClearColorValue { Float32 = _application.BackgroundColour },
             }
         };
 
@@ -2411,7 +2675,8 @@ public static class VulkanSetup
         };
 
         //setup frame data
-        res.CommandBuffer.BindDescriptorSets(VkPipelineBindPoint.Graphics,
+        res.CommandBuffer.BindDescriptorSets(
+        VkPipelineBindPoint.Graphics,
         _application.PipelineLayout,
         0,
         [_application.GlobalDescSet],
@@ -2423,6 +2688,14 @@ public static class VulkanSetup
         frameConstants.vertexBufferAddress = vertBuffer.DeviceAddress.Value;
         frameConstants.materialBufferAddress = materialBuffer.DeviceAddress.Value;
         frameConstants.renderItemsAddress = res.RenderItemBuffer.DeviceAddress.Value;
+        frameConstants.lightsBufferAddress = res.LightBuffer.DeviceAddress.Value;
+        frameConstants.numDirLights = _application.NumberOfDirectionalLights;
+        frameConstants.numPointLights = _application.NumberOfPointLights;
+        frameConstants.numSpotLights = _application.NumberOfSpotLights;
+
+        var cameraNode = _application.NodeWorld.GetNode(_application.CameraNodeId);
+        frameConstants.camPosition = cameraNode.Translation;
+
         res.CommandBuffer.PushConstants(
             _application.PipelineLayout,
             VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
@@ -2432,6 +2705,13 @@ public static class VulkanSetup
 
         var idxBuffer = _application.Buffers[(int)_application.IndexBufferId - 1];
         res.CommandBuffer.BindIndexBuffer(idxBuffer.Buffer, ByteSize.Zero, VkIndexType.UInt32);
+
+        // update light buffer
+        _application.LightsSorted.Clear();
+        _application.LightsSorted.AddRange(_application.Lights);
+        _application.LightsSorted.Sort((l1, l2) => ((uint)l1.Type).CompareTo((uint)l2.Type));
+
+        MapCopyBufferData(res.LightBuffer, 0, _application.LightsSorted.AsSpan());
 
         res.CommandBuffer.BeginRendering(renderingInfo);
         {

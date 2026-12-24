@@ -8,7 +8,7 @@ Still a work in progress
 **Completed**: Display Triangle.    
 **Completed**: Rendering Scenes.    
 **Completed**: FPS Camera.  
-**Next** - Lighting.
+**Completed**: Lighting.
 
 
 
@@ -28,7 +28,8 @@ dotnet run
 - MouseClick: inside the window will return you back to normal mouse controls
 
 ### Camera
-- Tab: toggle camera orbit/first person (default orbit)
+- F7: toggle camera orbit/first person (default orbit)
+- F11: toggle Fullscreen
 
 #### Orbit Camera
 - Mouse = orbit around target
@@ -36,7 +37,6 @@ dotnet run
 - S: move away from target 
 - A: Orbit target left
 - D: Orbit target right
-
 
 #### First Person Camera
 - Mouse = look around
@@ -46,6 +46,8 @@ dotnet run
 - D: strafe right
 - ` toggle fly mode
 
+### Debug
+- F2: Hot Reload & Recompile Shaders
 
 ## GLTF model samples
 https://github.com/KhronosGroupArchives/glTF-Sample-Models/tree/main/2.0/Fox
