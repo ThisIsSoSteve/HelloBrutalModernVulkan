@@ -9,7 +9,6 @@ using Brutal.Pointers.Extensions;
 using Brutal.SdlApi;
 using Brutal.ShaderCApi;
 using Brutal.Strings;
-using Brutal.TextureApi;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
@@ -88,7 +87,7 @@ public class VulkanRenderProperties
 
     public Instance? Instance { get; set; }
     public PhysicalDevice? PhysicalDevice { get; set; }
-    public Device? Device { get; set; }
+    public DeviceEx? Device { get; set; }
     public VkSurfaceKHR Surface { get; set; }
     public VmaAllocator? VmaAllocator { get; set; }
 
@@ -272,10 +271,12 @@ public static class VulkanSetup
             }
         );
 
+        //FPS Start
         LoadGltf("modular-demo\\modular-demo.gltf");
         _application.BackgroundColour = new float4(.004f, 0.004f, 0.008f, 1f);
+        //FPS End
+
         //LoadGltf("cameraAndSubModelsTest\\cameraAndSubModel.gltf");
-        //LoadGltf("box\\box.gltf");
 
         // //fox
         // LoadGltf("fox\\glTF\\Fox.gltf");
@@ -285,6 +286,7 @@ public static class VulkanSetup
         // var sub = _application.NodeWorld.GetNode(root.NextSiblingId);
         // sub.Scale = new float3(0.05f, 0.05f, 0.05f);
         // sub.Translation = new float3(0, -2, 0);
+        //LoadGltf("box\\box.gltf");
 
         if (_application.Camera is null)
         {
@@ -304,41 +306,32 @@ public static class VulkanSetup
                     Type = LightType.Directional,
                     Direction = new float3(0.439f, 0.627f, -0.643f),
                     Colour = new float3(1.0f, 0.96f, 0.92f),
-                    Intensity = 2.5f
+                    Intensity = 1.8f * 683.0f
                 },
                 new Light
                 {
                     Type = LightType.Directional,
                     Direction = new float3(-0.664f, 0.664f, -0.342f),
                     Colour = new float3(0.85f, 0.9f, 1.0f),
-                    Intensity = 0.8f
+                    Intensity = 0.3f * 683.0f
                 },
                 new Light
                 {
                     Type = LightType.Directional,
                     Direction = new float3(-0.383f, -0.663f, -0.643f),
                     Colour = new float3(1.0f),
-                    Intensity = 1.5f
+                    Intensity = 0.6f * 683.0f
                 }
             );
             _application.NumberOfDirectionalLights += (uint)_application.Lights.Count;
-            //todo:change to create nodes
-            _application.NodeWorld.GetNode(_application.RootNodeId).LightId = (uint)_application.Lights.Count;
+
+            var (light1Node, light1Id) = _application.NodeWorld.CreateNode();
+            light1Node.LightId = 1;
+            var (light2Node, light2Id) = _application.NodeWorld.CreateNode();
+            light2Node.LightId = 2;
+            var (light3Node, light4Id) = _application.NodeWorld.CreateNode();
+            light3Node.LightId = 3;
         }
-
-        var vertexBufferStage = CreateBuffer(
-            VkBufferUsageFlags.TransferSrcBit,
-            vertexBufferBytes,
-            true,
-            VmaMemoryUsage.Auto
-        );
-
-        var indexBufferStage = CreateBuffer(
-            VkBufferUsageFlags.TransferSrcBit,
-            indexBufferBytes,
-            true,
-            VmaMemoryUsage.Auto
-        );
 
         var vertexBuffer = CreateBuffer(
             VkBufferUsageFlags.TransferDstBit | VkBufferUsageFlags.ShaderDeviceAddressBit,
@@ -348,8 +341,7 @@ public static class VulkanSetup
             );
 
         _application.VertexBufferId = AddBuffer(vertexBuffer);
-        MapCopyBufferData(vertexBufferStage, 0, _application.Vertices);
-
+       
         var indexBuffer = CreateBuffer(
             VkBufferUsageFlags.IndexBufferBit | VkBufferUsageFlags.TransferDstBit,
             indexBufferBytes,
@@ -358,41 +350,26 @@ public static class VulkanSetup
         );
 
         _application.IndexBufferId = AddBuffer(indexBuffer);
-        MapCopyBufferData(indexBufferStage, 0, _application.Indices);
 
-        //copy staged geo data to VRAM
-        var geoCmdBuffer = StartTransientCommandBuffer();
-        var buffCopyVerts = new VkBufferCopy
+        using var pool = _application.Device.CreateStagingPool(_application.Queue!, 1);
+        var vertStage = pool.AddStagingBuffer(_application.Vertices.AsSpan(0, _application.VertOffset));
+        var indexStage = pool.AddStagingBuffer(_application.Indices.AsSpan(0, _application.IndexOffset));
+
+        var cmd = pool.NextCommandBuffer();
+        cmd.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
+
+        cmd.CopyBuffer(vertStage.VkBuffer, vertexBuffer.Buffer, new VkBufferCopy
         {
-            SrcOffset = ByteSize.Zero,
-            DstOffset = ByteSize.Zero,
-            Size = new ByteSize64(vertexBufferBytes)
-        };
+            Size = new ByteSize64((ulong)(_application.VertOffset * Unsafe.SizeOf<Vertex>()))
+        });
 
-        geoCmdBuffer.CopyBuffer(
-            vertexBufferStage.Buffer,
-            vertexBuffer.Buffer,
-            buffCopyVerts
-        );
-
-        var buffCopyIndices = new VkBufferCopy
+        cmd.CopyBuffer(indexStage.VkBuffer, indexBuffer.Buffer, new VkBufferCopy
         {
-            SrcOffset = ByteSize.Zero,
-            DstOffset = ByteSize.Zero,
-            Size = new ByteSize64(indexBufferBytes)
-        };
+            Size = new ByteSize64((ulong)(_application.IndexOffset * sizeof(uint)))
+        });
 
-        geoCmdBuffer.CopyBuffer(
-            indexBufferStage.Buffer,
-            indexBuffer.Buffer,
-            buffCopyIndices
-        );
-
-        SubmitTransientCommandBuffer(geoCmdBuffer);
-
-        // delete staging geo buffers
-        _application.VmaAllocator?.DestroyBuffer(vertexBufferStage.Buffer, vertexBufferStage.Allocation);
-        _application.VmaAllocator?.DestroyBuffer(indexBufferStage.Buffer, indexBufferStage.Allocation);
+        cmd.End();
+        pool.Submit().Wait();
 
         UpdateTextureDescriptors();
 
@@ -459,7 +436,7 @@ public static class VulkanSetup
         var materialIds = LoadMaterials(model, samplerIds, ref images);
 
         var imageDir = Path.GetDirectoryName(modelPath);
-        LoadImages(model, ref images, imageDir); // load images into RAM
+        LoadImages(loader, ref images, imageDir); // load images into RAM
         UploadImages(ref images); // load images into VRAM 
 
         var meshIds = LoadMeshes(loader, materialIds);
@@ -604,39 +581,32 @@ public static class VulkanSetup
         }
     }
 
-    public static void LoadImages(Gltf model, ref Image[] images, string path)
+    public static void LoadImages(GltfLoader loader, ref Image[] images, string path)
     {
-        var imageCount = model.Images?.Length ?? 0;
+        var imageCount = loader.GltfJson.Images?.Length ?? 0;
 
         for (int i = 0; i < imageCount; i++)
         {
             if (images[i].Usage != ImageUsage.Unknown)
             {
-                var imagePath = Path.Combine(path, model.Images[i].Uri);
-                var loadedImage = Brutal.TextureApi.Stb.Loader
-                .LoadFromFile(imagePath,
-                new Brutal.TextureApi.Stb.Loader.LoadSettings
-                {
-                    ForceChannels = 4,
-                    ForceDataType = Brutal.StbApi.Stb.DataType._8Bit
-                });
-                images[i].Data = loadedImage.Data.ToArray();
-                images[i].Width = loadedImage.Width;
-                images[i].Height = loadedImage.Height;
-                images[i].Channels = loadedImage.Channels;
+                var tex = loader.GetOrLoadImage(i, Brutal.TextureApi.Stb.Loader.LoadSettings.ForceRgba8);
+                images[i].Data = tex.Data.ToArray();
+                images[i].Width = tex.Extent.X;
+                images[i].Height = tex.Extent.Y;
+                images[i].Channels = 4;
 
                 if (images[i].Data is null)
                 {
-                    Log.Error("Failed to load image: " + imagePath);
+                    Log.Error("Failed to load image: " + loader.GltfJson.Images[i].Uri);
                 }
-                Log.Info(imagePath);
+                Log.Info(loader.GltfJson.Images[i].Uri);
                 Log.Info(images[i].Data.Length.ToString());
                 Log.Info(images[i].Height.ToString());
                 Log.Info(images[i].Width.ToString());
             }
             else
             {
-                Log.Info($"Skipping image {i}/{imageCount}: {model.Images[i].Uri}");
+                Log.Info($"Skipping image {i}/{imageCount}: {loader.GltfJson.Images[i].Uri}");
             }
 
         }
@@ -881,33 +851,7 @@ public static class VulkanSetup
                     continue;
                 }
 
-                if (primitive.Attributes.TryGetValue("NORMAL", out var normal))
-                {
-                    var accessor = loader.GltfJson.Accessors[normal];
-                    if (!(accessor.Type == Accessor.TypeEnum.Vec3 && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
-                    {
-                        Log.Error($"{mesh.Name}: NORMALs are not the correct type");
-                        continue;
-                    }
-                    WriteAttribute(loader, normal, static (ref v) => ref v.Normal);
-                }
-                else
-                {
-                    Log.Warning("Model does not provide normals, generating them");
-                    var vertexCount = newMesh.SubMeshes[s].VertexCount;
-                    var normals = new float3[vertexCount];
-                    for (int n = 0; n + 2 < vertexCount; n += 3)
-                    {
-                        var generatedNormal = float3.NormalizeOrZero(float3.Cross(
-                            _application.Vertices[_application.VertOffset + n + 1].Position - _application.Vertices[_application.VertOffset + n].Position,
-                            _application.Vertices[_application.VertOffset + n + 2].Position - _application.Vertices[_application.VertOffset + n].Position));
 
-                        normals[n] = normals[n + 1] = normals[n + 2] = generatedNormal;
-                        _application.Vertices[_application.VertOffset + n].Normal = generatedNormal;
-                        _application.Vertices[_application.VertOffset + n + 1].Normal = generatedNormal;
-                        _application.Vertices[_application.VertOffset + n + 2].Normal = generatedNormal;
-                    }
-                }
 
                 if (primitive.Attributes.TryGetValue("COLOR_0", out var colour))
                 {
@@ -994,6 +938,48 @@ public static class VulkanSetup
                         Log.Error("Not enough space for indices");
                     }
                     _application.IndexOffset += newMesh.SubMeshes[s].IndexCount;
+                }
+
+
+                if (primitive.Attributes.TryGetValue("NORMAL", out var normal))
+                {
+                    var accessor = loader.GltfJson.Accessors[normal];
+                    if (!(accessor.Type == Accessor.TypeEnum.Vec3 && accessor.ComponentType == Accessor.ComponentTypeEnum.Float))
+                    {
+                        Log.Error($"{mesh.Name}: NORMALs are not the correct type");
+                        continue;
+                    }
+                    WriteAttribute(loader, normal, static (ref v) => ref v.Normal);
+                }
+                else
+                {
+                    Log.Warning("Model does not provide normals, generating them");
+
+                    var subMesh = newMesh.SubMeshes[s];
+                    var vertices = _application.Vertices.AsSpan(subMesh.VertexStart, subMesh.VertexCount);
+                    var indices = _application.Indices.AsSpan(subMesh.IndexStart, subMesh.IndexCount);
+
+                    foreach (ref var v in vertices)
+                    {
+                        v.Normal = float3.Zero;
+                    }
+
+                    for (var ind = 0; ind + 2 < indices.Length; ind += 3)
+                    {
+                        ref var a = ref vertices[(int)indices[ind]];
+                        ref var b = ref vertices[(int)indices[ind + 1]];
+                        ref var c = ref vertices[(int)indices[ind + 2]];
+
+                        var faceNormal = float3.Cross(b.Position - a.Position, c.Position - a.Position);
+                        a.Normal += faceNormal;
+                        b.Normal += faceNormal;
+                        c.Normal += faceNormal;
+                    }
+
+                    foreach (ref var v in vertices)
+                    {
+                        v.Normal = float3.NormalizeOrZero(v.Normal);
+                    }
                 }
 
                 _application.VertOffset += newMesh.SubMeshes[s].VertexCount;
@@ -1143,7 +1129,7 @@ public static class VulkanSetup
         var bufferOffset = bufferView.ByteOffset + accessor.ByteOffset;
 
         var elementSize = Unsafe.SizeOf<T>();
-        var stride = bufferView.ByteStride ?? elementSize;
+        var stride = bufferView.ByteStride ?? (int)accessor.ElementSize();
 
         var bytes = loader.GetOrLoadBuffer(bufferView.Buffer);
 
@@ -1726,7 +1712,7 @@ public static class VulkanSetup
                     {
                         _application.FlyMode = !_application.FlyMode;
                     }
-                    else if(ev.key.scancode == SdlScancode.F2)
+                    else if (ev.key.scancode == SdlScancode.F2)
                     {
                         Log.Warning("Reloading Shaders and Pipelines");
                         var oldVertShader = _application.VertShader;
@@ -1756,16 +1742,16 @@ public static class VulkanSetup
                     {
                         _application.Window.SetFullscreen(_application.Window.GetFlags().HasFlag(SdlWindowFlags.Fullscreen) ? false : true);
                     }
-                    else if(ev.key.scancode == SdlScancode.F)
+                    else if (ev.key.scancode == SdlScancode.F)
                     {
-                        if(_application.FlashLightId != 0)
+                        if (_application.FlashLightId != 0)
                         {
                             var flashlightNode = _application.NodeWorld.GetNode(_application.FlashLightId);
-                            var light = _application.Lights[(int)flashlightNode.LightId -1];
+                            var light = _application.Lights[(int)flashlightNode.LightId - 1];
 
-                            if(light.Type == LightType.Spot)
+                            if (light.Type == LightType.Spot)
                             {
-                                if(light.Intensity == 0)
+                                if (light.Intensity == 0)
                                 {
                                     light.Intensity = 24341.59713074696f;
                                 }
@@ -1773,8 +1759,8 @@ public static class VulkanSetup
                                 {
                                     light.Intensity = 0;
                                 }
-                                _application.Lights[(int)flashlightNode.LightId -1] = light;
-                            } 
+                                _application.Lights[(int)flashlightNode.LightId - 1] = light;
+                            }
                         }
                     }
                 }
@@ -2055,7 +2041,7 @@ public static class VulkanSetup
          _application.PhysicalDevice);
 
         _application.Device = _application.PhysicalDevice.CreateDevice(
-            new Device.CreateInfo
+            new DeviceEx.CreateInfo
             {
                 Extensions = deviceExtensions,
                 QueueCreateInfos =
@@ -2558,9 +2544,9 @@ public static class VulkanSetup
 
                 var light = _application.Lights[(int)node.LightId - 1];
                 light.Position = position;
-                if(light.Type == LightType.Spot || light.Type == LightType.Directional)
+                if (light.Type == LightType.Spot || light.Type == LightType.Directional)
                 {
-                    light.Direction = float3.NormalizeOrZero(rotation * new float3(0, 0, -1));    
+                    light.Direction = float3.NormalizeOrZero(rotation * new float3(0, 0, -1));
                 }
                 _application.Lights[(int)node.LightId - 1] = light;
             }

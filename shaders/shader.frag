@@ -95,7 +95,7 @@ void lightFragment(Light light, inout vec3 litFragment, ShadeInfo shadeInfo, flo
 	vec3 diffuse = shadeInfo.surfaceColor * radiance * d;
 	float specularFactor = specular(shadeInfo);
 	vec3 specularColor = specularFactor * radiance * shadeInfo.specularStrength;
-	litFragment += diffuse + specularColor;
+	litFragment += diffuse + specularColor * d;
 }
 
 vec3 PBRNeutralToneMapping( vec3 color ) {
