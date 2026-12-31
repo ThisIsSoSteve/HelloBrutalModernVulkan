@@ -12,7 +12,7 @@ internal static class Program
             builder.AddConsole();
         });
 
-        VulkanSetup.Init();
+        VulkanSetup.Init(enableVulkanValidationDebug: true);
         VulkanSetup.LoadData();
         VulkanSetup.Run();
         VulkanSetup.Shutdown();

@@ -341,7 +341,7 @@ public static class VulkanSetup
             );
 
         _application.VertexBufferId = AddBuffer(vertexBuffer);
-       
+
         var indexBuffer = CreateBuffer(
             VkBufferUsageFlags.IndexBufferBit | VkBufferUsageFlags.TransferDstBit,
             indexBufferBytes,
@@ -1724,7 +1724,6 @@ public static class VulkanSetup
 
                         _application.Device.DestroyShaderModule(oldVertShader, null);
                         _application.Device.DestroyShaderModule(oldFragShader, null);
-
                         CreateGraphicsPipeline();
                     }
                     else if (ev.key.scancode == SdlScancode.F7)
@@ -2584,15 +2583,15 @@ public static class VulkanSetup
             },
             new VkImageMemoryBarrier2
             {
-
-                SrcStageMask = VkPipelineStageFlags2.EarlyFragmentTestsBit,
-                SrcAccessMask = VkAccessFlags2.None,
+                SrcStageMask = VkPipelineStageFlags2.EarlyFragmentTestsBit | VkPipelineStageFlags2.LateFragmentTestsBit,
+                SrcAccessMask = VkAccessFlags2.DepthStencilAttachmentWriteBit,
                 DstStageMask = VkPipelineStageFlags2.EarlyFragmentTestsBit | VkPipelineStageFlags2.LateFragmentTestsBit,
-                DstAccessMask = VkAccessFlags2.DepthStencilAttachmentWriteBit,
+                DstAccessMask = VkAccessFlags2.DepthStencilAttachmentReadBit | VkAccessFlags2.DepthStencilAttachmentWriteBit,
                 OldLayout = VkImageLayout.Undefined,
                 NewLayout = VkImageLayout.DepthAttachmentOptimal,
                 Image = _application.DepthImage,
-                SubresourceRange = new VkImageSubresourceRange{
+                SubresourceRange = new VkImageSubresourceRange
+                {
                     AspectMask = VkImageAspectFlags.DepthBit,
                     BaseMipLevel = 0,
                     LevelCount = 1,

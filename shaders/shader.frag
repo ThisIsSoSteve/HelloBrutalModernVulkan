@@ -123,11 +123,11 @@ void main()
     Material material = matBuff.materials[inMaterialIndex];
 
 	ShadeInfo shadeInfo;
-    shadeInfo.texColor = texture(textures[material.colorTextureIndex], inUV);
+	shadeInfo.texColor = texture(textures[nonuniformEXT(material.colorTextureIndex)], inUV);
 	shadeInfo.surfaceColor = inColor * shadeInfo.texColor.rgb * material.baseColor.rgb;
 	shadeInfo.normal = normalize(inNormal);
 	shadeInfo.viewDir = normalize(frameConsts.camPosition - inFragW);
-	vec3 ormColor = texture(textures[material.metallicRoughnessTextureIndex], inUV).rgb;
+	vec3 ormColor = texture(textures[nonuniformEXT(material.metallicRoughnessTextureIndex)], inUV).rgb;
 	float roughness = material.roughness * ormColor.g;
 	shadeInfo.shinyness = 1.0 - roughness;
 	shadeInfo.specularStrength = pow(shadeInfo.shinyness, 2.0) * 2.0;
